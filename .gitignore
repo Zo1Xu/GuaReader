@@ -1,0 +1,9 @@
+.gradle/
+.idea/
+build/
+out/
+*.iml
+.intellijPlatform/
+vscode-extension/node_modules/
+vscode-extension/dist/
+vscode-extension/*.vsix

@@ -1,0 +1,83 @@
+package com.zzo1.guareader.service;
+
+import com.zzo1.guareader.model.Book;
+import com.zzo1.guareader.model.BookPage;
+import com.zzo1.guareader.model.Chapter;
+import com.zzo1.guareader.model.InlayPaginator;
+import org.junit.jupiter.api.Test;
+
+import java.nio.file.Path;
+import java.util.List;
+
+import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertTrue;
+
+class ReaderProjectServiceTest {
+    @Test
+    void terminalAndInlayNavigateTheSameSharedPages() {
+        Book book = sampleBook();
+        List<BookPage> expected = InlayPaginator.paginate(book, 8, 12, 2);
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.applySettings(new ReaderAppearance(
+                true,
+                "JetBrains Mono",
+                14,
+                "#A9B7C6",
+                "#1E1F22",
+                false,
+                false,
+                2,
+                8,
+                12
+        ));
+        service.activate(book);
+
+        assertEquals(expected.get(0).content(), service.snapshot().content());
+        assertEquals(service.snapshot(), service.inlaySnapshot());
+
+        service.nextPage();
+        assertEquals(expected.get(1).content(), service.snapshot().content());
+        assertEquals(service.snapshot(), service.inlaySnapshot());
+
+        service.nextInlayPage();
+        assertEquals(expected.get(2).content(), service.snapshot().content());
+        assertEquals(service.snapshot(), service.inlaySnapshot());
+
+        service.previousInlayPage();
+        assertEquals(expected.get(1).content(), service.snapshot().content());
+    }
+
+    @Test
+    void migratesTheExistingSmallPageIndexWithoutResettingProgress() {
+        Book book = sampleBook();
+        ReaderProjectService.ReaderState loaded = new ReaderProjectService.ReaderState();
+        loaded.activeBookId = book.id();
+        loaded.inlayMaxLines = 2;
+        loaded.inlayMinCharsPerLine = 8;
+        loaded.inlayMaxCharsPerLine = 12;
+        ReaderProjectService.BookEntry entry = new ReaderProjectService.BookEntry();
+        entry.id = book.id();
+        entry.sourcePath = book.sourcePath().toString();
+        entry.pageIndex = 1;
+        entry.inlayPageIndex = 5;
+        loaded.books.add(entry);
+
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.loadState(loaded);
+        service.activate(book);
+
+        assertEquals(6, service.snapshot().pageNumber());
+        assertEquals(5, service.getState().books.getFirst().pageIndex);
+        assertEquals(5, service.getState().books.getFirst().inlayPageIndex);
+        assertTrue(service.getState().books.getFirst().sharedPaginationMigrated);
+    }
+
+    private static Book sampleBook() {
+        return new Book(
+                "shared-pagination",
+                "共享分页",
+                Path.of("shared-pagination.txt"),
+                List.of(new Chapter("正文", "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏".repeat(30)))
+        );
+    }
+}

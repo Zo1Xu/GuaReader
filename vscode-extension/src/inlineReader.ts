@@ -1,0 +1,536 @@
+import * as vscode from 'vscode';
+import {
+  controlLineAfterContent,
+  InlineLayoutLine,
+  layoutInlineContent,
+} from './core/inlineLayout';
+import { ReaderService } from './readerService';
+
+type InlineLayoutMode = 'trailingDecoration' | 'temporaryBlankLines';
+const INLINE_MODE_STATE_KEY = 'guaReader.inlineLayoutMode.v1';
+
+interface TemporaryBlock {
+  startLine: number;
+  readonly lineCount: number;
+  readonly contentLineCapacity: number;
+  readonly appendedAtEof: boolean;
+  compromised: boolean;
+}
+
+interface InlinePlacement {
+  anchor: number;
+  readonly mode: InlineLayoutMode;
+  readonly temporaryBlock?: TemporaryBlock;
+}
+
+interface InlineModePick extends vscode.QuickPickItem {
+  readonly mode?: InlineLayoutMode;
+  readonly close?: boolean;
+}
+
+/** Renders the shared page as comment-like injected text, optionally on temporary blank lines. */
+export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable {
+  private readonly decorationType = vscode.window.createTextEditorDecorationType({
+    rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+  });
+  private readonly placements = new Map<string, InlinePlacement>();
+  private readonly mutatingDocuments = new Set<string>();
+  private readonly codeLensEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChangeCodeLenses = this.codeLensEmitter.event;
+  private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
+  private readonly disposables: vscode.Disposable[] = [];
+  private preferredMode: InlineLayoutMode | undefined;
+  private disposed = false;
+
+  constructor(
+    private readonly service: ReaderService,
+    private readonly modeState: vscode.Memento,
+  ) {
+    this.preferredMode = storedInlineLayoutMode(modeState);
+    this.status.command = 'guaReader.nextPage';
+    this.disposables.push(
+      service.onDidChange(() => void this.handleServiceChange()),
+      vscode.window.onDidChangeActiveTextEditor(() => this.refreshStatus()),
+      vscode.window.onDidChangeVisibleTextEditors(() => this.refreshAll()),
+      vscode.workspace.onDidChangeTextDocument((event) => this.documentChanged(event)),
+      vscode.workspace.onDidCloseTextDocument((document) => {
+        if (this.placements.delete(document.uri.toString())) {
+          this.codeLensEmitter.fire();
+          this.refreshStatus();
+        }
+      }),
+    );
+  }
+
+  async toggleAtActiveEditor(): Promise<boolean> {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      await vscode.window.showInformationMessage('请先打开一个文本编辑器。');
+      return false;
+    }
+    const key = editor.document.uri.toString();
+    if (this.placements.has(key)) {
+      await this.removePlacement(key, true);
+      return false;
+    }
+    if (!this.preferredMode) {
+      return this.chooseAtActiveEditor();
+    }
+    const snapshot = this.service.snapshot();
+    if (!snapshot.hasBook) {
+      await vscode.window.showInformationMessage('请先在 Terminal+ 中导入 TXT 或 EPUB。');
+      return false;
+    }
+    if (snapshot.decoyMode) {
+      return false;
+    }
+    return this.openPlacement(editor.document, editor.selection.active.line, this.preferredMode);
+  }
+
+  async chooseAtActiveEditor(): Promise<boolean> {
+    const editor = vscode.window.activeTextEditor;
+    if (!editor) {
+      await vscode.window.showInformationMessage('请先打开一个文本编辑器。');
+      return false;
+    }
+    const key = editor.document.uri.toString();
+    const snapshot = this.service.snapshot();
+    if (!snapshot.hasBook) {
+      await vscode.window.showInformationMessage('请先在 Terminal+ 中导入 TXT 或 EPUB。');
+      return false;
+    }
+    if (snapshot.decoyMode) {
+      return false;
+    }
+
+    const current = this.placements.get(key);
+    const picked = await vscode.window.showQuickPick<InlineModePick>([
+      {
+        label: '$(list-selection) 临时空白行',
+        description: current?.mode === 'temporaryBlankLines'
+          ? '当前模式'
+          : this.preferredMode === 'temporaryBlankLines' ? '上次使用' : '推荐',
+        detail: '在光标下生成阅读空白行；关闭或 Panic 时清理，自动保存期间可能暂时写入文件。',
+        mode: 'temporaryBlankLines',
+      },
+      {
+        label: '$(symbol-text) 尾随注释',
+        description: current?.mode === 'trailingDecoration'
+          ? '当前模式'
+          : this.preferredMode === 'trailingDecoration' ? '上次使用' : '不修改文档',
+        detail: '把正文显示在现有代码行末尾，不创建空白行。',
+        mode: 'trailingDecoration',
+      },
+      ...(current ? [{
+        label: '$(close) 关闭内联阅读',
+        description: '隐藏正文并清理临时空白行',
+        close: true,
+      } satisfies InlineModePick] : []),
+    ], {
+      placeHolder: current ? '切换内联阅读模式，或关闭' : '选择内联阅读模式',
+      title: 'GuaReader · Inline',
+    });
+    if (!picked) {
+      return current !== undefined;
+    }
+    if (picked.close) {
+      await this.removePlacement(key, true);
+      return false;
+    }
+    const mode = picked.mode ?? this.preferredMode;
+    if (!mode) {
+      return false;
+    }
+    if (this.preferredMode !== mode) {
+      this.preferredMode = mode;
+      await this.modeState.update(INLINE_MODE_STATE_KEY, mode);
+    }
+    if (current?.mode === mode) {
+      return true;
+    }
+    const anchor = current?.anchor ?? editor.selection.active.line;
+    if (current && !await this.removePlacement(key, true)) {
+      return false;
+    }
+    return this.openPlacement(editor.document, anchor, mode);
+  }
+
+  private async openPlacement(
+    document: vscode.TextDocument,
+    anchor: number,
+    mode: InlineLayoutMode,
+  ): Promise<boolean> {
+    const key = document.uri.toString();
+    if (mode === 'temporaryBlankLines') {
+      const block = await this.insertTemporaryBlock(
+        document,
+        anchor,
+        this.service.appearance().linesPerPage,
+      );
+      if (!block) {
+        return false;
+      }
+      this.placements.set(key, { anchor, mode, temporaryBlock: block });
+    } else {
+      this.placements.set(key, { anchor, mode });
+    }
+    this.refreshAll();
+    return true;
+  }
+
+  async close(): Promise<void> {
+    const editor = vscode.window.activeTextEditor;
+    if (editor) {
+      await this.removePlacement(editor.document.uri.toString(), true);
+    }
+  }
+
+  provideCodeLenses(document: vscode.TextDocument): vscode.CodeLens[] {
+    const placement = this.placements.get(document.uri.toString());
+    const snapshot = this.service.snapshot();
+    if (!placement || !snapshot.hasBook || snapshot.decoyMode) {
+      return [];
+    }
+    const layout = layoutForPlacement(document, placement, snapshot.content.split('\n'));
+    const block = placement.temporaryBlock;
+    const line = placement.mode === 'temporaryBlankLines' && block
+      ? Math.min(block.startLine + block.contentLineCapacity, document.lineCount - 1)
+      : controlLineAfterContent(layout, document.lineCount);
+    const range = new vscode.Range(line, 0, line, 0);
+    return [
+      new vscode.CodeLens(range, { title: '‹ 上一页', command: 'guaReader.previousPage' }),
+      new vscode.CodeLens(range, {
+        title: `${snapshot.chapterTitle}  ·  ${snapshot.pageNumber}/${snapshot.pageCount}`,
+        command: 'guaReader.showReader',
+      }),
+      new vscode.CodeLens(range, { title: '下一页 ›', command: 'guaReader.nextPage' }),
+      new vscode.CodeLens(range, { title: '关闭', command: 'guaReader.closeInline' }),
+    ];
+  }
+
+  async shutdown(): Promise<void> {
+    await this.closeAll(false);
+    this.dispose();
+  }
+
+  dispose(): void {
+    if (this.disposed) {
+      return;
+    }
+    this.disposed = true;
+    for (const editor of vscode.window.visibleTextEditors) {
+      editor.setDecorations(this.decorationType, []);
+    }
+    for (const disposable of this.disposables) {
+      disposable.dispose();
+    }
+    this.decorationType.dispose();
+    this.codeLensEmitter.dispose();
+    this.status.dispose();
+    this.placements.clear();
+  }
+
+  private async handleServiceChange(): Promise<void> {
+    const snapshot = this.service.snapshot();
+    if (!snapshot.hasBook || snapshot.decoyMode) {
+      await this.closeAll(false);
+      return;
+    }
+    this.refreshAll();
+  }
+
+  private refreshAll(): void {
+    for (const editor of vscode.window.visibleTextEditors) {
+      this.render(editor);
+    }
+    this.codeLensEmitter.fire();
+    this.refreshStatus();
+  }
+
+  private renderVisibleDocument(uri: vscode.Uri): void {
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.toString() === uri.toString()) {
+        this.render(editor);
+      }
+    }
+  }
+
+  private render(editor: vscode.TextEditor): void {
+    const placement = this.placements.get(editor.document.uri.toString());
+    const snapshot = this.service.snapshot();
+    if (!placement || !snapshot.hasBook || snapshot.decoyMode) {
+      editor.setDecorations(this.decorationType, []);
+      return;
+    }
+    const appearance = this.service.appearance();
+    const color = appearance.followTheme
+      ? new vscode.ThemeColor('editorCodeLens.foreground')
+      : appearance.foreground;
+    const delimiters = commentDelimiters(editor.document.languageId);
+    const layout = layoutForPlacement(editor.document, placement, snapshot.content.split('\n'));
+    const options = layout.map((item): vscode.DecorationOptions => {
+      const source = editor.document.lineAt(item.line).text;
+      const end = source.length;
+      const range = end > 0
+        ? new vscode.Range(item.line, end - 1, item.line, end)
+        : new vscode.Range(item.line, 0, item.line, 0);
+      return {
+        range,
+        hoverMessage: `${snapshot.bookTitle} · ${snapshot.chapterTitle} · ${snapshot.pageNumber}/${snapshot.pageCount}`,
+        renderOptions: {
+          after: {
+            contentText: `${' '.repeat(item.padding)}${delimiters.prefix}${item.content}${delimiters.suffix}`,
+            color,
+            fontWeight: appearance.bold ? 'bold' : 'normal',
+            fontStyle: appearance.italic ? 'italic' : 'normal',
+          },
+        },
+      };
+    });
+    editor.setDecorations(this.decorationType, options);
+  }
+
+  private async insertTemporaryBlock(
+    document: vscode.TextDocument,
+    anchor: number,
+    contentLineCapacity: number,
+  ): Promise<TemporaryBlock | undefined> {
+    const safeAnchor = Math.min(Math.max(0, anchor), document.lineCount - 1);
+    const lineCount = contentLineCapacity + 1;
+    const appendedAtEof = safeAnchor === document.lineCount - 1;
+    const position = appendedAtEof
+      ? document.lineAt(safeAnchor).range.end
+      : new vscode.Position(safeAnchor + 1, 0);
+    const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    const edit = new vscode.WorkspaceEdit();
+    edit.insert(document.uri, position, eol.repeat(lineCount));
+    const key = document.uri.toString();
+    this.mutatingDocuments.add(key);
+    try {
+      if (!await vscode.workspace.applyEdit(edit)) {
+        await vscode.window.showWarningMessage('无法在当前编辑器中创建临时阅读空白行。');
+        return undefined;
+      }
+    } finally {
+      this.mutatingDocuments.delete(key);
+    }
+    return {
+      startLine: safeAnchor + 1,
+      lineCount,
+      contentLineCapacity,
+      appendedAtEof,
+      compromised: false,
+    };
+  }
+
+  private async removePlacement(key: string, notifyUnsafe: boolean): Promise<boolean> {
+    const placement = this.placements.get(key);
+    if (!placement) {
+      return true;
+    }
+    const document = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === key);
+    if (placement.temporaryBlock && document) {
+      const range = temporaryBlockDeletionRange(document, placement.temporaryBlock);
+      if (!range) {
+        this.placements.delete(key);
+        this.clearDecorationsForUri(document.uri);
+        this.codeLensEmitter.fire();
+        this.refreshStatus();
+        if (notifyUnsafe) {
+          await vscode.window.showWarningMessage(
+            '临时阅读区域已被编辑，为避免删除代码，只隐藏了正文，没有自动删除该区域。',
+          );
+        }
+        return false;
+      }
+      const edit = new vscode.WorkspaceEdit();
+      edit.delete(document.uri, range);
+      this.mutatingDocuments.add(key);
+      try {
+        if (!await vscode.workspace.applyEdit(edit)) {
+          if (notifyUnsafe) {
+            await vscode.window.showWarningMessage('无法自动移除临时阅读空白行。');
+          }
+          return false;
+        }
+      } finally {
+        this.mutatingDocuments.delete(key);
+      }
+    }
+    this.placements.delete(key);
+    if (document) {
+      this.clearDecorationsForUri(document.uri);
+    }
+    this.codeLensEmitter.fire();
+    this.refreshStatus();
+    return true;
+  }
+
+  private async closeAll(notifyUnsafe: boolean): Promise<void> {
+    for (const key of [...this.placements.keys()]) {
+      await this.removePlacement(key, notifyUnsafe);
+    }
+  }
+
+  private documentChanged(event: vscode.TextDocumentChangeEvent): void {
+    const key = event.document.uri.toString();
+    const placement = this.placements.get(key);
+    if (!placement || this.mutatingDocuments.has(key)) {
+      return;
+    }
+    const originalAnchor = placement.anchor;
+    let anchorShift = 0;
+    let blockShift = 0;
+    const block = placement.temporaryBlock;
+    const originalBlockStart = block?.startLine ?? 0;
+    const originalBlockEnd = block ? block.startLine + block.lineCount - 1 : -1;
+    for (const change of event.contentChanges) {
+      const lineDelta = newlineCount(change.text) - (change.range.end.line - change.range.start.line);
+      if (change.range.end.line < originalAnchor) {
+        anchorShift += lineDelta;
+      }
+      if (block) {
+        if (change.range.end.line < originalBlockStart) {
+          blockShift += lineDelta;
+        } else if (change.range.start.line <= originalBlockEnd) {
+          block.compromised = true;
+        }
+      }
+    }
+    placement.anchor = Math.max(0, placement.anchor + anchorShift);
+    if (block) {
+      block.startLine = Math.max(0, block.startLine + blockShift);
+    }
+    this.renderVisibleDocument(event.document.uri);
+    this.codeLensEmitter.fire();
+  }
+
+  private clearDecorationsForUri(uri: vscode.Uri): void {
+    for (const editor of vscode.window.visibleTextEditors) {
+      if (editor.document.uri.toString() === uri.toString()) {
+        editor.setDecorations(this.decorationType, []);
+      }
+    }
+  }
+
+  private refreshStatus(): void {
+    const editor = vscode.window.activeTextEditor;
+    const snapshot = this.service.snapshot();
+    const placement = editor ? this.placements.get(editor.document.uri.toString()) : undefined;
+    if (!editor || !placement || !snapshot.hasBook || snapshot.decoyMode) {
+      this.status.hide();
+      return;
+    }
+    const temporary = placement.mode === 'temporaryBlankLines' ? ' · 临时空白行' : '';
+    this.status.text = `$(book) ${snapshot.pageNumber}/${snapshot.pageCount}${temporary}`;
+    this.status.tooltip = placement.mode === 'temporaryBlankLines'
+      ? `${snapshot.bookTitle} · ${snapshot.chapterTitle}\n点击进入下一页；关闭 Inline 时清理临时空白行`
+      : `${snapshot.bookTitle} · ${snapshot.chapterTitle}\n点击进入下一页`;
+    this.status.show();
+  }
+}
+
+function layoutForPlacement(
+  document: vscode.TextDocument,
+  placement: InlinePlacement,
+  contentLines: readonly string[],
+): readonly InlineLayoutLine[] {
+  const block = placement.temporaryBlock;
+  if (placement.mode === 'temporaryBlankLines' && block) {
+    const renderedContent = contentLines.slice(0, block.contentLineCapacity);
+    if (contentLines.length > block.contentLineCapacity && renderedContent.length > 0) {
+      renderedContent[renderedContent.length - 1] = contentLines
+        .slice(block.contentLineCapacity - 1)
+        .join('  │  ');
+    }
+    const indentation = document.lineAt(Math.min(placement.anchor, document.lineCount - 1))
+      .firstNonWhitespaceCharacterIndex;
+    return renderedContent
+      .map((content, index) => ({
+        line: block.startLine + index,
+        padding: Math.min(indentation + 2, 40),
+        content,
+      }))
+      .filter((item) => item.line >= 0 && item.line < document.lineCount);
+  }
+  return layoutForDocument(document, placement.anchor, contentLines);
+}
+
+function layoutForDocument(
+  document: vscode.TextDocument,
+  requestedAnchor: number,
+  contentLines: readonly string[],
+): readonly InlineLayoutLine[] {
+  const anchor = Math.min(Math.max(0, requestedAnchor), document.lineCount - 1);
+  const lastLine = Math.min(document.lineCount - 1, anchor + contentLines.length + 10);
+  const sourceLines: string[] = [];
+  for (let line = anchor; line <= lastLine; line += 1) {
+    sourceLines.push(document.lineAt(line).text);
+  }
+  const configuredTabSize = vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()
+    ? vscode.window.activeTextEditor.options.tabSize
+    : 4;
+  const tabSize = typeof configuredTabSize === 'number' ? configuredTabSize : 4;
+  return layoutInlineContent(sourceLines, 0, contentLines, tabSize)
+    .map((item) => ({ ...item, line: item.line + anchor }));
+}
+
+function temporaryBlockDeletionRange(
+  document: vscode.TextDocument,
+  block: TemporaryBlock,
+): vscode.Range | undefined {
+  if (block.compromised || block.startLine < 1) {
+    return undefined;
+  }
+  const finalBlockLine = block.startLine + block.lineCount - 1;
+  if (finalBlockLine >= document.lineCount) {
+    return undefined;
+  }
+  for (let line = block.startLine; line <= finalBlockLine; line += 1) {
+    if (document.lineAt(line).text.length !== 0) {
+      return undefined;
+    }
+  }
+  if (block.appendedAtEof) {
+    if (finalBlockLine !== document.lineCount - 1) {
+      return undefined;
+    }
+    const previousLine = document.lineAt(block.startLine - 1);
+    return new vscode.Range(previousLine.range.end, document.lineAt(finalBlockLine).range.end);
+  }
+  const lineAfterBlock = finalBlockLine + 1;
+  if (lineAfterBlock >= document.lineCount) {
+    return undefined;
+  }
+  return new vscode.Range(block.startLine, 0, lineAfterBlock, 0);
+}
+
+function storedInlineLayoutMode(modeState: vscode.Memento): InlineLayoutMode | undefined {
+  const stored = modeState.get<string>(INLINE_MODE_STATE_KEY);
+  return stored === 'temporaryBlankLines' || stored === 'trailingDecoration' ? stored : undefined;
+}
+
+function newlineCount(value: string): number {
+  return (value.match(/\n/g) ?? []).length;
+}
+
+interface CommentDelimiters {
+  readonly prefix: string;
+  readonly suffix: string;
+}
+
+function commentDelimiters(languageId: string): CommentDelimiters {
+  if (['python', 'ruby', 'shellscript', 'perl', 'r', 'yaml', 'toml', 'dockerfile', 'makefile'].includes(languageId)) {
+    return { prefix: '# ', suffix: '' };
+  }
+  if (['html', 'xml', 'xsl', 'vue', 'markdown'].includes(languageId)) {
+    return { prefix: '<!-- ', suffix: ' -->' };
+  }
+  if (['sql', 'lua', 'haskell'].includes(languageId)) {
+    return { prefix: '-- ', suffix: '' };
+  }
+  if (['ini', 'properties'].includes(languageId)) {
+    return { prefix: '; ', suffix: '' };
+  }
+  return { prefix: '// ', suffix: '' };
+}

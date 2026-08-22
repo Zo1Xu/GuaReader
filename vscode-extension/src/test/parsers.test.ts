@@ -1,0 +1,94 @@
+import assert from 'node:assert/strict';
+import test from 'node:test';
+import { parseEpub, parseTxt } from '../core/parsers';
+import { normalizeZipPath } from '../core/zip';
+
+test('TXT parser recognizes Chinese chapter headings', () => {
+  const bytes = Buffer.from('序言文字\n\n第一章 雨夜\n门外正在下雨。\n\n第二章 清晨\n天亮了。', 'utf8');
+  const book = parseTxt('C:/books/故事.txt', bytes);
+
+  assert.equal(book.title, '故事');
+  assert.equal(book.chapters.length, 3);
+  assert.equal(book.chapters[1].title, '第一章 雨夜');
+  assert.match(book.chapters[2].content, /天亮了/);
+});
+
+test('TXT parser falls back to GB18030', () => {
+  const book = parseTxt('C:/books/旧编码.txt', Buffer.from('d6d0cec4', 'hex'));
+  assert.equal(book.chapters[0].content, '中文');
+});
+
+test('EPUB parser follows OPF spine and extracts XHTML text', () => {
+  const epub = storedZip(new Map([
+    ['META-INF/container.xml', `<?xml version="1.0"?>
+      <container xmlns="urn:oasis:names:tc:opendocument:xmlns:container">
+        <rootfiles><rootfile full-path="OEBPS/content.opf" media-type="application/oebps-package+xml"/></rootfiles>
+      </container>`],
+    ['OEBPS/content.opf', `<?xml version="1.0" encoding="UTF-8"?>
+      <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+        <metadata xmlns:dc="http://purl.org/dc/elements/1.1/"><dc:title>雨夜故事</dc:title></metadata>
+        <manifest>
+          <item id="c1" href="text/chapter1.xhtml" media-type="application/xhtml+xml"/>
+          <item id="c2" href="text/chapter2.xhtml" media-type="application/xhtml+xml"/>
+        </manifest>
+        <spine><itemref idref="c2"/><itemref idref="c1"/></spine>
+      </package>`],
+    ['OEBPS/text/chapter1.xhtml', '<html><body><h1>第一章</h1><p>第一段文字。</p></body></html>'],
+    ['OEBPS/text/chapter2.xhtml', '<html><body><h1>第二章</h1><p>第二段文字。</p></body></html>'],
+  ]));
+
+  const book = parseEpub('C:/books/sample.epub', epub);
+
+  assert.equal(book.title, '雨夜故事');
+  assert.equal(book.chapters.length, 2);
+  assert.equal(book.chapters[0].title, '第二章');
+  assert.match(book.chapters[0].content, /第二段文字/);
+});
+
+test('EPUB paths cannot escape the archive root', () => {
+  assert.throws(() => normalizeZipPath('../../outside.xhtml'), /路径越界/);
+});
+
+function storedZip(entries: ReadonlyMap<string, string>): Buffer {
+  const localParts: Buffer[] = [];
+  const centralParts: Buffer[] = [];
+  let localOffset = 0;
+
+  for (const [entryPath, value] of entries) {
+    const name = Buffer.from(entryPath, 'utf8');
+    const data = Buffer.from(value, 'utf8');
+    const local = Buffer.alloc(30);
+    local.writeUInt32LE(0x04034b50, 0);
+    local.writeUInt16LE(20, 4);
+    local.writeUInt16LE(0x0800, 6);
+    local.writeUInt16LE(0, 8);
+    local.writeUInt32LE(0, 14);
+    local.writeUInt32LE(data.length, 18);
+    local.writeUInt32LE(data.length, 22);
+    local.writeUInt16LE(name.length, 26);
+    localParts.push(local, name, data);
+
+    const central = Buffer.alloc(46);
+    central.writeUInt32LE(0x02014b50, 0);
+    central.writeUInt16LE(20, 4);
+    central.writeUInt16LE(20, 6);
+    central.writeUInt16LE(0x0800, 8);
+    central.writeUInt16LE(0, 10);
+    central.writeUInt32LE(0, 16);
+    central.writeUInt32LE(data.length, 20);
+    central.writeUInt32LE(data.length, 24);
+    central.writeUInt16LE(name.length, 28);
+    central.writeUInt32LE(localOffset, 42);
+    centralParts.push(central, name);
+    localOffset += local.length + name.length + data.length;
+  }
+
+  const centralDirectory = Buffer.concat(centralParts);
+  const end = Buffer.alloc(22);
+  end.writeUInt32LE(0x06054b50, 0);
+  end.writeUInt16LE(entries.size, 8);
+  end.writeUInt16LE(entries.size, 10);
+  end.writeUInt32LE(centralDirectory.length, 12);
+  end.writeUInt32LE(localOffset, 16);
+  return Buffer.concat([...localParts, centralDirectory, end]);
+}

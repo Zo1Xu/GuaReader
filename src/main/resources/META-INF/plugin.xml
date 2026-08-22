@@ -1,0 +1,79 @@
+<idea-plugin>
+    <id>com.zzo1.guareader</id>
+    <name>GuaReader</name>
+    <vendor url="https://github.com/596927332/GuaReader">zzo1</vendor>
+
+    <description><![CDATA[
+        <p>A project-scoped TXT and EPUB reader for IntelliJ IDEA.</p>
+        <p>Read in a terminal-styled bottom tool window, switch it to a floating window,
+        or render the current page between code lines without modifying source files.</p>
+    ]]></description>
+
+    <depends>com.intellij.modules.platform</depends>
+
+    <extensions defaultExtensionNs="com.intellij">
+        <toolWindow
+                id="Terminal+"
+                anchor="bottom"
+                icon="/icons/toolWindow.svg"
+                factoryClass="com.zzo1.guareader.ui.ReaderToolWindowFactory"/>
+        <projectConfigurable
+                id="com.zzo1.guareader.settings"
+                parentId="tools"
+                displayName="GuaReader"
+                instance="com.zzo1.guareader.settings.ReaderSettingsConfigurable"/>
+    </extensions>
+
+    <actions>
+        <group id="GuaReader.ActionGroup" text="GuaReader" popup="true">
+            <add-to-group group-id="ToolsMenu" anchor="last"/>
+
+            <action id="GuaReader.ImportBook"
+                    class="com.zzo1.guareader.action.ImportBookAction"
+                    text="Import TXT/EPUB..."
+                    description="Import a TXT or EPUB e-book"/>
+
+            <separator/>
+
+            <action id="GuaReader.PreviousPage"
+                    class="com.zzo1.guareader.action.PreviousPageAction"
+                    text="Previous Page"
+                    description="Move to the previous reader page">
+                <keyboard-shortcut keymap="$default" first-keystroke="alt PAGE_UP"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl shift alt PAGE_UP"/>
+            </action>
+            <action id="GuaReader.NextPage"
+                    class="com.zzo1.guareader.action.NextPageAction"
+                    text="Next Page"
+                    description="Move to the next reader page">
+                <keyboard-shortcut keymap="$default" first-keystroke="alt PAGE_DOWN"/>
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl shift alt PAGE_DOWN"/>
+            </action>
+            <action id="GuaReader.ToggleInlay"
+                    class="com.zzo1.guareader.action.ToggleInlayAction"
+                    text="Toggle Code-line Reader"
+                    description="Show or hide the reader below the caret line">
+                <keyboard-shortcut keymap="$default" first-keystroke="alt I"/>
+            </action>
+
+            <separator/>
+
+            <action id="GuaReader.ToggleToolWindow"
+                    class="com.zzo1.guareader.action.ToggleToolWindowAction"
+                    text="Show/Hide Terminal+"
+                    description="Show or hide the reader tool window">
+                <keyboard-shortcut keymap="$default" first-keystroke="alt L"/>
+            </action>
+            <action id="GuaReader.ToggleFloating"
+                    class="com.zzo1.guareader.action.ToggleFloatingAction"
+                    text="Dock/Float Reader"
+                    description="Switch the reader between docked and floating mode"/>
+            <action id="GuaReader.PanicHide"
+                    class="com.zzo1.guareader.action.PanicHideAction"
+                    text="Panic: Toggle Decoy Output"
+                    description="Replace reading content with ordinary Gradle output">
+                <keyboard-shortcut keymap="$default" first-keystroke="ctrl alt BACK_QUOTE"/>
+            </action>
+        </group>
+    </actions>
+</idea-plugin>

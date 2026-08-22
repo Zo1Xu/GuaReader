@@ -1,0 +1,241 @@
+{
+  "name": "gua-reader-vscode",
+  "displayName": "GuaReader",
+  "description": "Read TXT and EPUB books from a terminal-styled panel or aligned comment-like editor decorations with CodeLens controls.",
+  "version": "0.2.0",
+  "publisher": "zzo1",
+  "license": "MIT",
+  "repository": {
+    "type": "git",
+    "url": "https://github.com/596927332/GuaReader.git"
+  },
+  "homepage": "https://github.com/596927332/GuaReader#readme",
+  "bugs": {
+    "url": "https://github.com/596927332/GuaReader/issues"
+  },
+  "engines": {
+    "vscode": "^1.96.0"
+  },
+  "categories": [
+    "Other"
+  ],
+  "keywords": [
+    "reader",
+    "ebook",
+    "epub",
+    "txt"
+  ],
+  "activationEvents": [
+    "onView:guaReader.readerView"
+  ],
+  "main": "./dist/extension.js",
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": true
+    }
+  },
+  "contributes": {
+    "commands": [
+      {
+        "command": "guaReader.importBook",
+        "title": "GuaReader: Import TXT/EPUB...",
+        "icon": "$(folder-opened)"
+      },
+      {
+        "command": "guaReader.openLibrary",
+        "title": "GuaReader: Open Recent Book...",
+        "icon": "$(library)"
+      },
+      {
+        "command": "guaReader.previousPage",
+        "title": "GuaReader: Previous Page",
+        "icon": "$(chevron-left)"
+      },
+      {
+        "command": "guaReader.nextPage",
+        "title": "GuaReader: Next Page",
+        "icon": "$(chevron-right)"
+      },
+      {
+        "command": "guaReader.toggleInline",
+        "title": "GuaReader: Toggle Inline Reader",
+        "icon": "$(symbol-text)"
+      },
+      {
+        "command": "guaReader.chooseInlineMode",
+        "title": "GuaReader: Choose Inline Reader Mode...",
+        "icon": "$(list-selection)"
+      },
+      {
+        "command": "guaReader.closeInline",
+        "title": "GuaReader: Close Code-line Reader",
+        "icon": "$(close)"
+      },
+      {
+        "command": "guaReader.showReader",
+        "title": "GuaReader: Show Terminal+",
+        "icon": "$(terminal)"
+      },
+      {
+        "command": "guaReader.openEditorView",
+        "title": "GuaReader: Open Reader in Editor Area",
+        "icon": "$(open-preview)"
+      },
+      {
+        "command": "guaReader.toggleDecoy",
+        "title": "GuaReader: Panic - Toggle Decoy Output",
+        "icon": "$(eye-closed)"
+      }
+    ],
+    "keybindings": [
+      {
+        "command": "guaReader.nextPage",
+        "key": "alt+pagedown"
+      },
+      {
+        "command": "guaReader.previousPage",
+        "key": "alt+pageup"
+      },
+      {
+        "command": "guaReader.toggleInline",
+        "key": "ctrl+k i",
+        "when": "editorTextFocus"
+      },
+      {
+        "command": "guaReader.showReader",
+        "key": "alt+l"
+      },
+      {
+        "command": "guaReader.toggleDecoy",
+        "key": "ctrl+alt+`"
+      }
+    ],
+    "viewsContainers": {
+      "panel": [
+        {
+          "id": "guaReaderPanel",
+          "title": "Terminal+",
+          "icon": "media/tool-window.svg"
+        }
+      ]
+    },
+    "views": {
+      "guaReaderPanel": [
+        {
+          "id": "guaReader.readerView",
+          "name": "Terminal+",
+          "type": "webview"
+        }
+      ]
+    },
+    "menus": {
+      "view/title": [
+        {
+          "command": "guaReader.importBook",
+          "when": "view == guaReader.readerView",
+          "group": "navigation@1"
+        },
+        {
+          "command": "guaReader.previousPage",
+          "when": "view == guaReader.readerView",
+          "group": "navigation@2"
+        },
+        {
+          "command": "guaReader.nextPage",
+          "when": "view == guaReader.readerView",
+          "group": "navigation@3"
+        },
+        {
+          "command": "guaReader.toggleDecoy",
+          "when": "view == guaReader.readerView",
+          "group": "navigation@4"
+        }
+      ],
+      "editor/context": [
+        {
+          "command": "guaReader.toggleInline",
+          "group": "navigation@90"
+        }
+      ]
+    },
+    "configuration": {
+      "title": "GuaReader",
+      "properties": {
+        "guaReader.followTheme": {
+          "type": "boolean",
+          "default": true,
+          "description": "Follow the current VS Code editor theme in Terminal+."
+        },
+        "guaReader.fontFamily": {
+          "type": "string",
+          "default": "JetBrains Mono",
+          "description": "Reader font family when followTheme is disabled."
+        },
+        "guaReader.fontSize": {
+          "type": "number",
+          "default": 14,
+          "minimum": 9,
+          "maximum": 36,
+          "description": "Reader font size when followTheme is disabled."
+        },
+        "guaReader.foreground": {
+          "type": "string",
+          "default": "#A9B7C6",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Reader text color when followTheme is disabled."
+        },
+        "guaReader.background": {
+          "type": "string",
+          "default": "#1E1F22",
+          "pattern": "^#[0-9a-fA-F]{6}$",
+          "description": "Reader background color when followTheme is disabled."
+        },
+        "guaReader.bold": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use bold text in Terminal+ and code-line decorations."
+        },
+        "guaReader.italic": {
+          "type": "boolean",
+          "default": false,
+          "description": "Use italic text in Terminal+ and code-line decorations."
+        },
+        "guaReader.linesPerPage": {
+          "type": "number",
+          "default": 3,
+          "minimum": 1,
+          "maximum": 8,
+          "description": "Maximum number of reading lines on each shared page."
+        },
+        "guaReader.minimumCharactersPerLine": {
+          "type": "number",
+          "default": 28,
+          "minimum": 8,
+          "maximum": 120,
+          "description": "Minimum target number of characters in each reading line."
+        },
+        "guaReader.maximumCharactersPerLine": {
+          "type": "number",
+          "default": 42,
+          "minimum": 8,
+          "maximum": 120,
+          "description": "Maximum target number of characters in each reading line."
+        }
+      }
+    }
+  },
+  "scripts": {
+    "vscode:prepublish": "npm run compile",
+    "clean": "node -e \"require('fs').rmSync('dist',{recursive:true,force:true})\"",
+    "compile": "tsc -p ./",
+    "watch": "tsc -w -p ./",
+    "test": "npm run clean && npm run compile && node --test dist/test/**/*.test.js",
+    "package": "npm run clean && npm run compile && vsce package --no-dependencies"
+  },
+  "devDependencies": {
+    "@types/node": "^24.0.0",
+    "@types/vscode": "^1.96.0",
+    "@vscode/vsce": "^3.6.0",
+    "typescript": "^5.9.0"
+  }
+}

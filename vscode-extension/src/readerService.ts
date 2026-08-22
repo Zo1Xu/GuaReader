@@ -1,0 +1,284 @@
+import * as vscode from 'vscode';
+import { Book, BookPage, PaginationOptions, clamp } from './core/model';
+import { paginate, matchingPageIndex } from './core/paginator';
+import { parseBook } from './core/parsers';
+
+const STATE_KEY = 'guaReader.state.v1';
+
+export interface StoredBook {
+  readonly id: string;
+  readonly title: string;
+  readonly sourcePath: string;
+  readonly pageIndex: number;
+  readonly lastOpenedEpochMilli: number;
+}
+
+interface PersistedState {
+  readonly activeBookId: string;
+  readonly books: readonly StoredBook[];
+}
+
+export interface ReaderAppearance {
+  readonly followTheme: boolean;
+  readonly fontFamily: string;
+  readonly fontSize: number;
+  readonly foreground: string;
+  readonly background: string;
+  readonly bold: boolean;
+  readonly italic: boolean;
+  readonly linesPerPage: number;
+  readonly minimumCharactersPerLine: number;
+  readonly maximumCharactersPerLine: number;
+}
+
+export interface ReaderSnapshot {
+  readonly hasBook: boolean;
+  readonly decoyMode: boolean;
+  readonly bookTitle: string;
+  readonly chapterTitle: string;
+  readonly content: string;
+  readonly pageNumber: number;
+  readonly pageCount: number;
+  readonly progress: number;
+  readonly errorMessage?: string;
+}
+
+export class ReaderService implements vscode.Disposable {
+  private readonly changedEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChange = this.changedEmitter.event;
+
+  private state: PersistedState;
+  private activeBook: Book | undefined;
+  private pages: readonly BookPage[] = [];
+  private loadError: string | undefined;
+  private decoyMode = false;
+
+  constructor(private readonly context: vscode.ExtensionContext) {
+    this.state = sanitizeState(context.workspaceState.get<PersistedState>(STATE_KEY));
+  }
+
+  async initialize(): Promise<void> {
+    await this.ensureActiveLoaded();
+  }
+
+  async importBook(sourcePath: string): Promise<Book> {
+    const parsed = await parseBook(sourcePath);
+    await this.activateParsedBook(parsed);
+    return parsed;
+  }
+
+  async activateById(id: string): Promise<boolean> {
+    const entry = this.state.books.find((candidate) => candidate.id === id);
+    if (!entry) {
+      return false;
+    }
+    try {
+      const parsed = await parseBook(entry.sourcePath);
+      await this.activateParsedBook(parsed);
+      return true;
+    } catch (error) {
+      this.loadError = `无法重新打开《${entry.title || '未命名'}》：${errorMessage(error)}`;
+      this.changedEmitter.fire();
+      return false;
+    }
+  }
+
+  async nextPage(): Promise<boolean> {
+    const entry = this.activeEntry();
+    if (!entry || entry.pageIndex >= this.pages.length - 1) {
+      return false;
+    }
+    this.replaceEntry({ ...entry, pageIndex: entry.pageIndex + 1 });
+    await this.persistAndFire();
+    return true;
+  }
+
+  async previousPage(): Promise<boolean> {
+    const entry = this.activeEntry();
+    if (!entry || entry.pageIndex <= 0) {
+      return false;
+    }
+    this.replaceEntry({ ...entry, pageIndex: entry.pageIndex - 1 });
+    await this.persistAndFire();
+    return true;
+  }
+
+  async configurationChanged(): Promise<void> {
+    const current = this.currentPage();
+    if (this.activeBook) {
+      this.pages = paginate(this.activeBook, this.paginationOptions());
+      const entry = this.activeEntry();
+      if (entry) {
+        const pageIndex = current ? matchingPageIndex(this.pages, current) : 0;
+        this.replaceEntry({ ...entry, pageIndex: clamp(pageIndex, 0, this.pages.length - 1) });
+        await this.context.workspaceState.update(STATE_KEY, this.state);
+      }
+    }
+    this.changedEmitter.fire();
+  }
+
+  toggleDecoyMode(): boolean {
+    this.decoyMode = !this.decoyMode;
+    this.changedEmitter.fire();
+    return this.decoyMode;
+  }
+
+  snapshot(): ReaderSnapshot {
+    if (!this.activeBook || this.pages.length === 0) {
+      return {
+        hasBook: false,
+        decoyMode: this.decoyMode,
+        bookTitle: '尚未导入电子书',
+        chapterTitle: '',
+        content: '点击 Open 导入 TXT 或 EPUB',
+        pageNumber: 0,
+        pageCount: 0,
+        progress: 0,
+        errorMessage: this.loadError,
+      };
+    }
+    const entry = this.activeEntry();
+    const pageIndex = clamp(entry?.pageIndex ?? 0, 0, this.pages.length - 1);
+    const page = this.pages[pageIndex];
+    return {
+      hasBook: true,
+      decoyMode: this.decoyMode,
+      bookTitle: this.activeBook.title,
+      chapterTitle: page.chapterTitle,
+      content: page.content,
+      pageNumber: pageIndex + 1,
+      pageCount: this.pages.length,
+      progress: ((pageIndex + 1) * 100) / this.pages.length,
+      errorMessage: this.loadError,
+    };
+  }
+
+  library(): readonly StoredBook[] {
+    return [...this.state.books].sort((left, right) => right.lastOpenedEpochMilli - left.lastOpenedEpochMilli);
+  }
+
+  appearance(): ReaderAppearance {
+    const configuration = vscode.workspace.getConfiguration('guaReader');
+    const minimum = clamp(Math.trunc(configuration.get<number>('minimumCharactersPerLine', 28)), 8, 120);
+    const maximum = clamp(Math.trunc(configuration.get<number>('maximumCharactersPerLine', 42)), minimum, 120);
+    return {
+      followTheme: configuration.get<boolean>('followTheme', true),
+      fontFamily: configuration.get<string>('fontFamily', 'JetBrains Mono').trim() || 'JetBrains Mono',
+      fontSize: clamp(Math.trunc(configuration.get<number>('fontSize', 14)), 9, 36),
+      foreground: normalizeColor(configuration.get<string>('foreground', '#A9B7C6'), '#A9B7C6'),
+      background: normalizeColor(configuration.get<string>('background', '#1E1F22'), '#1E1F22'),
+      bold: configuration.get<boolean>('bold', false),
+      italic: configuration.get<boolean>('italic', false),
+      linesPerPage: clamp(Math.trunc(configuration.get<number>('linesPerPage', 3)), 1, 8),
+      minimumCharactersPerLine: minimum,
+      maximumCharactersPerLine: maximum,
+    };
+  }
+
+  dispose(): void {
+    this.changedEmitter.dispose();
+  }
+
+  private async activateParsedBook(book: Book): Promise<void> {
+    const previous = this.state.books.find((candidate) => candidate.id === book.id);
+    const entry: StoredBook = {
+      id: book.id,
+      title: book.title,
+      sourcePath: book.sourcePath,
+      pageIndex: previous?.pageIndex ?? 0,
+      lastOpenedEpochMilli: Date.now(),
+    };
+    const books = this.state.books.filter((candidate) => candidate.id !== book.id);
+    books.push(entry);
+    this.state = { activeBookId: book.id, books };
+    this.activeBook = book;
+    this.pages = paginate(book, this.paginationOptions());
+    this.replaceEntry({ ...entry, pageIndex: clamp(entry.pageIndex, 0, this.pages.length - 1) });
+    this.loadError = undefined;
+    await this.persistAndFire();
+  }
+
+  private async ensureActiveLoaded(): Promise<void> {
+    if (!this.state.activeBookId) {
+      return;
+    }
+    const entry = this.activeEntry();
+    if (!entry) {
+      return;
+    }
+    try {
+      this.activeBook = await parseBook(entry.sourcePath);
+      this.pages = paginate(this.activeBook, this.paginationOptions());
+      if (entry.pageIndex >= this.pages.length) {
+        this.replaceEntry({ ...entry, pageIndex: Math.max(0, this.pages.length - 1) });
+        await this.context.workspaceState.update(STATE_KEY, this.state);
+      }
+      this.loadError = undefined;
+    } catch (error) {
+      this.activeBook = undefined;
+      this.pages = [];
+      this.loadError = `源文件不可用：${errorMessage(error)}`;
+    }
+  }
+
+  private paginationOptions(): PaginationOptions {
+    const appearance = this.appearance();
+    return {
+      minimumCharactersPerLine: appearance.minimumCharactersPerLine,
+      maximumCharactersPerLine: appearance.maximumCharactersPerLine,
+      linesPerPage: appearance.linesPerPage,
+    };
+  }
+
+  private activeEntry(): StoredBook | undefined {
+    return this.state.books.find((candidate) => candidate.id === this.state.activeBookId);
+  }
+
+  private currentPage(): BookPage | undefined {
+    const entry = this.activeEntry();
+    if (!entry || this.pages.length === 0) {
+      return undefined;
+    }
+    return this.pages[clamp(entry.pageIndex, 0, this.pages.length - 1)];
+  }
+
+  private replaceEntry(updated: StoredBook): void {
+    this.state = {
+      ...this.state,
+      books: this.state.books.map((entry) => entry.id === updated.id ? updated : entry),
+    };
+  }
+
+  private async persistAndFire(): Promise<void> {
+    await this.context.workspaceState.update(STATE_KEY, this.state);
+    this.changedEmitter.fire();
+  }
+}
+
+function sanitizeState(value: PersistedState | undefined): PersistedState {
+  if (!value || !Array.isArray(value.books)) {
+    return { activeBookId: '', books: [] };
+  }
+  const books = value.books
+    .filter((entry) => entry && typeof entry.id === 'string' && typeof entry.sourcePath === 'string')
+    .map((entry) => ({
+      id: entry.id,
+      title: typeof entry.title === 'string' && entry.title.trim() ? entry.title : '未命名',
+      sourcePath: entry.sourcePath,
+      pageIndex: Math.max(0, Number.isFinite(entry.pageIndex) ? Math.trunc(entry.pageIndex) : 0),
+      lastOpenedEpochMilli: Number.isFinite(entry.lastOpenedEpochMilli) ? entry.lastOpenedEpochMilli : 0,
+    }));
+  return {
+    activeBookId: typeof value.activeBookId === 'string' ? value.activeBookId : '',
+    books,
+  };
+}
+
+function normalizeColor(value: string, fallback: string): string {
+  const candidate = value.trim().toUpperCase();
+  return /^#[0-9A-F]{6}$/.test(candidate) ? candidate : fallback;
+}
+
+function errorMessage(error: unknown): string {
+  return error instanceof Error ? error.message : String(error);
+}
