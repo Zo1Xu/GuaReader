@@ -4,6 +4,11 @@ import {
   InlineLayoutLine,
   layoutInlineContent,
 } from './core/inlineLayout';
+import {
+  defaultCommentPresentation,
+  detectCommentPresentation,
+} from './core/commentPresentation';
+import { CommentThemeStyleProvider } from './commentThemeStyleProvider';
 import { ReaderService } from './readerService';
 
 type InlineLayoutMode = 'trailingDecoration' | 'temporaryBlankLines';
@@ -39,6 +44,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
   readonly onDidChangeCodeLenses = this.codeLensEmitter.event;
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
   private readonly disposables: vscode.Disposable[] = [];
+  private readonly commentThemeStyle: CommentThemeStyleProvider;
   private preferredMode: InlineLayoutMode | undefined;
   private disposed = false;
 
@@ -46,6 +52,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
     private readonly service: ReaderService,
     private readonly modeState: vscode.Memento,
   ) {
+    this.commentThemeStyle = new CommentThemeStyleProvider(() => this.refreshAll());
     this.preferredMode = storedInlineLayoutMode(modeState);
     this.status.command = 'guaReader.nextPage';
     this.disposables.push(
@@ -59,6 +66,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
           this.refreshStatus();
         }
       }),
+      this.commentThemeStyle,
     );
   }
 
@@ -263,10 +271,18 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       return;
     }
     const appearance = this.service.appearance();
+    const anchor = Math.min(Math.max(0, placement.anchor), editor.document.lineCount - 1);
+    const detectedComment = detectCommentPresentation(
+      editor.document.lineAt(anchor).text,
+      editor.document.languageId,
+    );
+    const delimiters = detectedComment ?? defaultCommentPresentation(editor.document.languageId);
+    const detectedStyle = appearance.followTheme && detectedComment
+      ? this.commentThemeStyle.style(editor.document.languageId, detectedComment.kind)
+      : undefined;
     const color = appearance.followTheme
-      ? new vscode.ThemeColor('editorCodeLens.foreground')
+      ? detectedStyle?.color ?? new vscode.ThemeColor('editorCodeLens.foreground')
       : appearance.foreground;
-    const delimiters = commentDelimiters(editor.document.languageId);
     const layout = layoutForPlacement(editor.document, placement, snapshot.content.split('\n'));
     const options = layout.map((item): vscode.DecorationOptions => {
       const source = editor.document.lineAt(item.line).text;
@@ -281,8 +297,15 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
           after: {
             contentText: `${' '.repeat(item.padding)}${delimiters.prefix}${item.content}${delimiters.suffix}`,
             color,
-            fontWeight: appearance.bold ? 'bold' : 'normal',
-            fontStyle: appearance.italic ? 'italic' : 'normal',
+            fontWeight: appearance.followTheme && detectedComment
+              ? detectedStyle?.fontWeight ?? 'normal'
+              : appearance.bold ? 'bold' : 'normal',
+            fontStyle: appearance.followTheme && detectedComment
+              ? detectedStyle?.fontStyle ?? 'normal'
+              : appearance.italic ? 'italic' : 'normal',
+            textDecoration: appearance.followTheme && detectedComment
+              ? detectedStyle?.textDecoration
+              : undefined,
           },
         },
       };
@@ -512,25 +535,4 @@ function storedInlineLayoutMode(modeState: vscode.Memento): InlineLayoutMode | u
 
 function newlineCount(value: string): number {
   return (value.match(/\n/g) ?? []).length;
-}
-
-interface CommentDelimiters {
-  readonly prefix: string;
-  readonly suffix: string;
-}
-
-function commentDelimiters(languageId: string): CommentDelimiters {
-  if (['python', 'ruby', 'shellscript', 'perl', 'r', 'yaml', 'toml', 'dockerfile', 'makefile'].includes(languageId)) {
-    return { prefix: '# ', suffix: '' };
-  }
-  if (['html', 'xml', 'xsl', 'vue', 'markdown'].includes(languageId)) {
-    return { prefix: '<!-- ', suffix: ' -->' };
-  }
-  if (['sql', 'lua', 'haskell'].includes(languageId)) {
-    return { prefix: '-- ', suffix: '' };
-  }
-  if (['ini', 'properties'].includes(languageId)) {
-    return { prefix: '; ', suffix: '' };
-  }
-  return { prefix: '// ', suffix: '' };
 }
