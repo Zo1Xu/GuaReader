@@ -1,9 +1,13 @@
+import { visualWidth } from './inlineLayout';
+
 export type CommentKind = 'line' | 'block' | 'markup';
 
 export interface CommentPresentation {
   readonly prefix: string;
   readonly suffix: string;
   readonly kind: CommentKind;
+  /** UTF-16 column of the real comment marker on the source line. */
+  readonly markerIndex?: number;
 }
 
 export interface ThemeCommentStyle {
@@ -32,9 +36,22 @@ export function detectCommentPresentation(
   languageId: string,
 ): CommentPresentation | undefined {
   const trimmed = line.trimStart();
+  const indentation = line.length - trimmed.length;
 
-  if (trimmed.startsWith('/**') || trimmed.startsWith('*/')) {
-    return { prefix: '* ', suffix: '', kind: 'block' };
+  if (trimmed.startsWith('/**')) {
+    const closesOnLine = line.indexOf('*/', indentation + 3) >= 0;
+    return closesOnLine
+      ? {
+        prefix: markerWithFollowingSpacing(line, indentation, '/**'),
+        suffix: ' */',
+        kind: 'block',
+        markerIndex: indentation,
+      }
+      : { prefix: '* ', suffix: '', kind: 'block', markerIndex: indentation + 1 };
+  }
+
+  if (trimmed.startsWith('*/')) {
+    return { prefix: '/* ', suffix: ' */', kind: 'block', markerIndex: indentation };
   }
 
   const blockInterior = /^(\*+)([\t ]+|(?=\/)|$)/.exec(trimmed);
@@ -43,6 +60,7 @@ export function detectCommentPresentation(
       prefix: `${blockInterior[1]}${blockInterior[2]}`,
       suffix: '',
       kind: 'block',
+      markerIndex: indentation,
     };
   }
 
@@ -52,17 +70,22 @@ export function detectCommentPresentation(
       prefix: markerWithFollowingSpacing(line, markupIndex, '<!--'),
       suffix: line.indexOf('-->', markupIndex + 4) >= 0 ? ' -->' : '',
       kind: 'markup',
+      markerIndex: markupIndex,
     };
   }
 
   const blockIndex = findOutsideStrings(line, '/*');
   if (blockIndex >= 0) {
     const marker = line.startsWith('/**', blockIndex) ? '/**' : '/*';
-    return {
-      prefix: markerWithFollowingSpacing(line, blockIndex, marker),
-      suffix: line.indexOf('*/', blockIndex + marker.length) >= 0 ? ' */' : '',
-      kind: 'block',
-    };
+    const closesOnLine = line.indexOf('*/', blockIndex + marker.length) >= 0;
+    return closesOnLine
+      ? {
+        prefix: markerWithFollowingSpacing(line, blockIndex, marker),
+        suffix: ' */',
+        kind: 'block',
+        markerIndex: blockIndex,
+      }
+      : { prefix: '* ', suffix: '', kind: 'block', markerIndex: blockIndex + 1 };
   }
 
   const lineComment = lineCommentMarkers(languageId)
@@ -76,7 +99,21 @@ export function detectCommentPresentation(
     prefix: markerWithFollowingSpacing(line, lineComment.index, lineComment.marker),
     suffix: '',
     kind: 'line',
+    markerIndex: lineComment.index,
   };
+}
+
+/** Returns the visual editor column occupied by the detected comment marker. */
+export function commentMarkerVisualColumn(
+  line: string,
+  presentation: CommentPresentation,
+  tabSize: number,
+): number | undefined {
+  if (presentation.markerIndex === undefined) {
+    return undefined;
+  }
+  const markerIndex = Math.min(Math.max(0, presentation.markerIndex), line.length);
+  return visualWidth(line.slice(0, markerIndex), tabSize);
 }
 
 export function defaultCommentPresentation(languageId: string): CommentPresentation {

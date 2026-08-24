@@ -96,7 +96,7 @@ function payload(snapshot: ReaderSnapshot, appearance: ReaderAppearance): object
     status = 'build finished';
   } else if (!snapshot.hasBook) {
     session = '$ gua-reader --open <book.txt|book.epub>';
-    transcript = `GuaReader 0.2.0\n\n${snapshot.content}${snapshot.errorMessage ? `\n\n[ERROR] ${snapshot.errorMessage}` : ''}\n\n$ _`;
+    transcript = `GuaReader 0.2.2\n\n${snapshot.content}${snapshot.errorMessage ? `\n\n[ERROR] ${snapshot.errorMessage}` : ''}\n\n$ _`;
     status = 'no active book';
   } else {
     session = '$ ./gradlew build';

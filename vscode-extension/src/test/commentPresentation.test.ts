@@ -3,17 +3,18 @@ import test from 'node:test';
 import {
   defaultCommentPresentation,
   detectCommentPresentation,
+  commentMarkerVisualColumn,
   resolveThemeCommentStyle,
 } from '../core/commentPresentation';
 
 test('detects the exact line-comment marker and spacing on the caret line', () => {
   assert.deepEqual(
     detectCommentPresentation('const timeout = 100; //  slow request', 'typescript'),
-    { prefix: '//  ', suffix: '', kind: 'line' },
+    { prefix: '//  ', suffix: '', kind: 'line', markerIndex: 21 },
   );
   assert.deepEqual(
     detectCommentPresentation('    #no separating space', 'python'),
-    { prefix: '#', suffix: '', kind: 'line' },
+    { prefix: '#', suffix: '', kind: 'line', markerIndex: 4 },
   );
 });
 
@@ -27,11 +28,11 @@ test('does not mistake comment markers inside strings for a real comment', () =>
 test('recognizes block-comment interiors and markup comments', () => {
   assert.deepEqual(
     detectCommentPresentation('     *  response time', 'java'),
-    { prefix: '*  ', suffix: '', kind: 'block' },
+    { prefix: '*  ', suffix: '', kind: 'block', markerIndex: 5 },
   );
   assert.deepEqual(
     detectCommentPresentation('<!--  section -->', 'html'),
-    { prefix: '<!--  ', suffix: ' -->', kind: 'markup' },
+    { prefix: '<!--  ', suffix: ' -->', kind: 'markup', markerIndex: 0 },
   );
   assert.deepEqual(
     defaultCommentPresentation('scss'),
@@ -39,7 +40,7 @@ test('recognizes block-comment interiors and markup comments', () => {
   );
   assert.deepEqual(
     detectCommentPresentation('    */', 'java'),
-    { prefix: '* ', suffix: '', kind: 'block' },
+    { prefix: '/* ', suffix: ' */', kind: 'block', markerIndex: 4 },
   );
   assert.equal(detectCommentPresentation('*pointer = value;', 'cpp'), undefined);
 });
@@ -47,12 +48,38 @@ test('recognizes block-comment interiors and markup comments', () => {
 test('recognizes alternate INI and properties comment markers', () => {
   assert.deepEqual(
     detectCommentPresentation('  # section', 'ini'),
-    { prefix: '# ', suffix: '', kind: 'line' },
+    { prefix: '# ', suffix: '', kind: 'line', markerIndex: 2 },
   );
   assert.deepEqual(
     detectCommentPresentation('!disabled', 'properties'),
-    { prefix: '!', suffix: '', kind: 'line' },
+    { prefix: '!', suffix: '', kind: 'line', markerIndex: 0 },
   );
+});
+
+test('uses block-body lines after an opener and complete block comments after a closer', () => {
+  assert.deepEqual(
+    detectCommentPresentation('    /* block begins', 'java'),
+    { prefix: '* ', suffix: '', kind: 'block', markerIndex: 5 },
+  );
+  assert.deepEqual(
+    detectCommentPresentation('    /** documentation begins', 'java'),
+    { prefix: '* ', suffix: '', kind: 'block', markerIndex: 5 },
+  );
+  assert.deepEqual(
+    detectCommentPresentation('    */', 'java'),
+    { prefix: '/* ', suffix: ' */', kind: 'block', markerIndex: 4 },
+  );
+  assert.deepEqual(
+    detectCommentPresentation('    /* inline */', 'java'),
+    { prefix: '/* ', suffix: ' */', kind: 'block', markerIndex: 4 },
+  );
+});
+
+test('aligns generated comments to the visual column of the detected marker', () => {
+  const line = '\t * block text';
+  const presentation = detectCommentPresentation(line, 'java');
+  assert.ok(presentation);
+  assert.equal(commentMarkerVisualColumn(line, presentation, 4), 5);
 });
 
 test('resolves the most specific comment color and font flags from token colors', () => {

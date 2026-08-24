@@ -19,10 +19,13 @@ import com.intellij.psi.util.PsiTreeUtil;
 
 import java.awt.Color;
 import java.awt.Font;
+import java.util.regex.Matcher;
+import java.util.regex.Pattern;
 
 /** Resolves the actual comment token at the inlay's source line, then falls back to IDE defaults. */
 final class CommentStyleResolver {
     private static final Delimiters JAVA_LINE_COMMENT = new Delimiters("// ", "");
+    private static final Pattern BLOCK_INTERIOR = Pattern.compile("^(\\*+)([\\t ]+|(?=/)|$)");
 
     private CommentStyleResolver() {
     }
@@ -39,9 +42,11 @@ final class CommentStyleResolver {
         TextAttributes attributes = match == null
                 ? defaults
                 : attributesAt(editor, match.styleOffset(), defaults);
-        Delimiters delimiters = match == null
-                ? defaultDelimiters(editor.getProject(), document)
-                : inferDelimiters(match.lineText(), defaultDelimiters(editor.getProject(), document));
+        Delimiters fallback = defaultDelimiters(editor.getProject(), document);
+        CommentPresentation presentation = match == null
+                ? new CommentPresentation(fallback, -1)
+                : inferPresentation(match.lineText(), fallback);
+        Delimiters delimiters = presentation.delimiters();
 
         int fontStyle = resolvedFontStyle(attributes, defaults);
         Color foreground = attributes == null ? null : attributes.getForegroundColor();
@@ -51,9 +56,14 @@ final class CommentStyleResolver {
         if (foreground == null) {
             foreground = scheme.getDefaultForeground();
         }
-        int alignmentOffset = match == null
-                ? firstVisibleOffset(document, lineStart, lineEnd, new TextRange(lineStart, lineEnd))
-                : match.styleOffset();
+        int alignmentOffset;
+        if (match == null) {
+            alignmentOffset = firstVisibleOffset(document, lineStart, lineEnd, new TextRange(lineStart, lineEnd));
+        } else if (presentation.markerIndex() >= 0) {
+            alignmentOffset = lineStart + Math.min(presentation.markerIndex(), lineEnd - lineStart);
+        } else {
+            alignmentOffset = match.styleOffset();
+        }
         int indentPixels = Math.max(
                 0,
                 editor.offsetToXY(alignmentOffset).x - editor.offsetToXY(lineStart).x
@@ -62,35 +72,127 @@ final class CommentStyleResolver {
     }
 
     static Delimiters inferDelimiters(String sourceLine, Delimiters fallback) {
-        String line = sourceLine.stripLeading();
-        if (line.startsWith("<!--")) {
-            return new Delimiters("<!-- ", " -->");
+        return inferPresentation(sourceLine, fallback).delimiters();
+    }
+
+    static CommentPresentation inferPresentation(String sourceLine, Delimiters fallback) {
+        String trimmed = sourceLine.stripLeading();
+        int indentation = sourceLine.length() - trimmed.length();
+
+        if (trimmed.startsWith("/**")) {
+            boolean closesOnLine = sourceLine.indexOf("*/", indentation + 3) >= 0;
+            return closesOnLine
+                    ? new CommentPresentation(
+                    new Delimiters(markerWithFollowingSpacing(sourceLine, indentation, "/**"), " */"),
+                    indentation
+            )
+                    : new CommentPresentation(new Delimiters("* ", ""), indentation + 1);
         }
-        if (line.startsWith("///")) {
-            return new Delimiters("/// ", "");
+
+        if (trimmed.startsWith("*/")) {
+            return new CommentPresentation(new Delimiters("/* ", " */"), indentation);
         }
-        if (line.startsWith("//")) {
-            return JAVA_LINE_COMMENT;
+
+        Matcher interior = BLOCK_INTERIOR.matcher(trimmed);
+        if (interior.find()) {
+            return new CommentPresentation(
+                    new Delimiters(interior.group(1) + interior.group(2), ""),
+                    indentation
+            );
         }
-        if (line.startsWith("/*")) {
-            return new Delimiters("/* ", " */");
+
+        int markupIndex = findOutsideStrings(sourceLine, "<!--");
+        if (markupIndex >= 0) {
+            return new CommentPresentation(
+                    new Delimiters(
+                            markerWithFollowingSpacing(sourceLine, markupIndex, "<!--"),
+                            sourceLine.indexOf("-->", markupIndex + 4) >= 0 ? " -->" : ""
+                    ),
+                    markupIndex
+            );
         }
-        if (line.startsWith("*")) {
-            return new Delimiters(" * ", "");
+
+        int blockIndex = findOutsideStrings(sourceLine, "/*");
+        if (blockIndex >= 0) {
+            String marker = sourceLine.startsWith("/**", blockIndex) ? "/**" : "/*";
+            boolean closesOnLine = sourceLine.indexOf("*/", blockIndex + marker.length()) >= 0;
+            return closesOnLine
+                    ? new CommentPresentation(
+                    new Delimiters(markerWithFollowingSpacing(sourceLine, blockIndex, marker), " */"),
+                    blockIndex
+            )
+                    : new CommentPresentation(new Delimiters("* ", ""), blockIndex + 1);
         }
-        if (line.startsWith("#")) {
-            return new Delimiters("# ", "");
+
+        String detectedMarker = null;
+        int detectedIndex = -1;
+        for (String marker : lineCommentMarkers(fallback)) {
+            int index = marker.equals("'")
+                    ? sourceLine.indexOf(marker)
+                    : findOutsideStrings(sourceLine, marker);
+            if (index >= 0 && (detectedIndex < 0 || index < detectedIndex
+                    || (index == detectedIndex && marker.length() > detectedMarker.length()))) {
+                detectedMarker = marker;
+                detectedIndex = index;
+            }
         }
-        if (line.startsWith("--")) {
-            return new Delimiters("-- ", "");
+        if (detectedMarker != null) {
+            return new CommentPresentation(
+                    new Delimiters(
+                            markerWithFollowingSpacing(sourceLine, detectedIndex, detectedMarker),
+                            ""
+                    ),
+                    detectedIndex
+            );
         }
-        if (line.startsWith(";")) {
-            return new Delimiters("; ", "");
+
+        return new CommentPresentation(fallback, -1);
+    }
+
+    private static String[] lineCommentMarkers(Delimiters fallback) {
+        String marker = fallback.prefix().stripTrailing();
+        if (marker.equals("//")) {
+            return new String[]{"///", "//"};
         }
-        if (line.startsWith("'")) {
-            return new Delimiters("' ", "");
+        return marker.isEmpty() ? new String[0] : new String[]{marker};
+    }
+
+    private static String markerWithFollowingSpacing(String line, int index, String marker) {
+        int end = index + marker.length();
+        while (end < line.length() && (line.charAt(end) == ' ' || line.charAt(end) == '\t')) {
+            end++;
         }
-        return fallback;
+        return line.substring(index, end);
+    }
+
+    private static int findOutsideStrings(String line, String marker) {
+        char quote = 0;
+        boolean escaped = false;
+        for (int index = 0; index <= line.length() - marker.length(); index++) {
+            char character = line.charAt(index);
+            if (escaped) {
+                escaped = false;
+                continue;
+            }
+            if (quote != 0 && character == '\\') {
+                escaped = true;
+                continue;
+            }
+            if (quote != 0) {
+                if (character == quote) {
+                    quote = 0;
+                }
+                continue;
+            }
+            if (character == '"' || character == '\'' || character == '`') {
+                quote = character;
+                continue;
+            }
+            if (line.startsWith(marker, index)) {
+                return index;
+            }
+        }
+        return -1;
     }
 
     private static TextAttributes attributesAt(Editor editor, int offset, TextAttributes fallback) {
@@ -193,6 +295,9 @@ final class CommentStyleResolver {
     }
 
     record Delimiters(String prefix, String suffix) {
+    }
+
+    record CommentPresentation(Delimiters delimiters, int markerIndex) {
     }
 
     private record CommentMatch(String lineText, int styleOffset) {

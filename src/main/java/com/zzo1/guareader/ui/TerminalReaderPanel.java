@@ -176,7 +176,7 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         } else if (!snapshot.hasBook()) {
             sessionLabel.setText("$ gua-reader --open <book.txt|book.epub>");
             String error = snapshot.errorMessage() == null ? "" : "\n\n[ERROR] " + snapshot.errorMessage();
-            output.setText("GuaReader 0.2.0\n\n" + snapshot.content() + error + "\n\n$ _");
+            output.setText("GuaReader 0.2.2\n\n" + snapshot.content() + error + "\n\n$ _");
             statusLabel.setText("no active book");
         } else {
             sessionLabel.setText("$ ./gradlew build");

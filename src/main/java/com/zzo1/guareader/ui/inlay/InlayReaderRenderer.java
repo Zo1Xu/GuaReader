@@ -18,7 +18,6 @@ import java.util.List;
 
 /** Draws the current page as ordinary comments, without a card, border, or custom background. */
 final class InlayReaderRenderer implements EditorCustomElementRenderer {
-    private static final int HORIZONTAL_GAP = 2;
     private static final String PREVIOUS_LABEL = "‹ 上一页";
     private static final String NEXT_LABEL = "下一页 ›";
     private static final String LABEL_GAP = "  ";
@@ -51,7 +50,7 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
         int visibleWidth = Math.max(120, editor.getScrollingModel().getVisibleArea().width - 20);
         return Math.min(
                 visibleWidth,
-                Math.max(120, commentStyle.indentPixels() + measured + HORIZONTAL_GAP * 2)
+                Math.max(120, commentStyle.indentPixels() + measured)
         );
     }
 
@@ -70,7 +69,7 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
         Graphics2D canvas = (Graphics2D) graphics.create();
         try {
             canvas.setColor(commentStyle.foreground());
-            int x = targetRegion.x + commentStyle.indentPixels() + HORIZONTAL_GAP;
+            int x = targetRegion.x + commentStyle.indentPixels();
             int y = targetRegion.y + editor.getAscent();
 
             drawEditorText(canvas, commentLine(headerMetadata()), x, y);
@@ -91,7 +90,6 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
         }
         int x = bounds.x
                 + commentStyle.indentPixels()
-                + HORIZONTAL_GAP
                 + textWidth(commentStyle.prefix());
         int y = bounds.y + editor.getLineHeight() * (1 + contentLines.size());
         Rectangle previous = new Rectangle(x, y, textWidth(PREVIOUS_LABEL), editor.getLineHeight());

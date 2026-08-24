@@ -1,10 +1,16 @@
 import * as vscode from 'vscode';
 import {
   controlLineAfterContent,
+  inlineDecorationMargin,
+  InlineControlLayout,
   InlineLayoutLine,
+  layoutInlineControls,
   layoutInlineContent,
+  temporaryBlockInsertionText,
+  visualWidth,
 } from './core/inlineLayout';
 import {
+  commentMarkerVisualColumn,
   defaultCommentPresentation,
   detectCommentPresentation,
 } from './core/commentPresentation';
@@ -18,6 +24,8 @@ interface TemporaryBlock {
   startLine: number;
   readonly lineCount: number;
   readonly contentLineCapacity: number;
+  readonly controlLayout: InlineControlLayout;
+  readonly controlLineText: string;
   readonly appendedAtEof: boolean;
   compromised: boolean;
 }
@@ -34,14 +42,20 @@ interface InlineModePick extends vscode.QuickPickItem {
 }
 
 /** Renders the shared page as comment-like injected text, optionally on temporary blank lines. */
-export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable {
+export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsProvider, vscode.Disposable {
   private readonly decorationType = vscode.window.createTextEditorDecorationType({
+    rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
+  });
+  private readonly controlBackgroundDecorationType = vscode.window.createTextEditorDecorationType({
+    backgroundColor: new vscode.ThemeColor('editor.background'),
     rangeBehavior: vscode.DecorationRangeBehavior.ClosedClosed,
   });
   private readonly placements = new Map<string, InlinePlacement>();
   private readonly mutatingDocuments = new Set<string>();
   private readonly codeLensEmitter = new vscode.EventEmitter<void>();
   readonly onDidChangeCodeLenses = this.codeLensEmitter.event;
+  private readonly inlayHintEmitter = new vscode.EventEmitter<void>();
+  readonly onDidChangeInlayHints = this.inlayHintEmitter.event;
   private readonly status = vscode.window.createStatusBarItem(vscode.StatusBarAlignment.Right, 90);
   private readonly disposables: vscode.Disposable[] = [];
   private readonly commentThemeStyle: CommentThemeStyleProvider;
@@ -63,6 +77,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       vscode.workspace.onDidCloseTextDocument((document) => {
         if (this.placements.delete(document.uri.toString())) {
           this.codeLensEmitter.fire();
+          this.inlayHintEmitter.fire();
           this.refreshStatus();
         }
       }),
@@ -199,11 +214,11 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
     if (!placement || !snapshot.hasBook || snapshot.decoyMode) {
       return [];
     }
+    if (placement.mode === 'temporaryBlankLines') {
+      return [];
+    }
     const layout = layoutForPlacement(document, placement, snapshot.content.split('\n'));
-    const block = placement.temporaryBlock;
-    const line = placement.mode === 'temporaryBlankLines' && block
-      ? Math.min(block.startLine + block.contentLineCapacity, document.lineCount - 1)
-      : controlLineAfterContent(layout, document.lineCount);
+    const line = controlLineAfterContent(layout, document.lineCount);
     const range = new vscode.Range(line, 0, line, 0);
     return [
       new vscode.CodeLens(range, { title: '‹ 上一页', command: 'guaReader.previousPage' }),
@@ -214,6 +229,29 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       new vscode.CodeLens(range, { title: '下一页 ›', command: 'guaReader.nextPage' }),
       new vscode.CodeLens(range, { title: '关闭', command: 'guaReader.closeInline' }),
     ];
+  }
+
+  provideInlayHints(
+    document: vscode.TextDocument,
+    range: vscode.Range,
+  ): vscode.InlayHint[] {
+    const placement = this.placements.get(document.uri.toString());
+    const snapshot = this.service.snapshot();
+    const block = placement?.temporaryBlock;
+    if (placement?.mode !== 'temporaryBlankLines' || !block
+      || !snapshot.hasBook || snapshot.decoyMode) {
+      return [];
+    }
+    const line = Math.min(block.startLine + block.contentLineCapacity, document.lineCount - 1);
+    if (document.lineAt(line).text !== block.controlLineText) {
+      return [];
+    }
+    const controls = [
+      commandHint(line, block.controlLayout.previousColumn, '‹', 'guaReader.previousPage', '上一页'),
+      commandHint(line, block.controlLayout.nextColumn, '›', 'guaReader.nextPage', '下一页'),
+      commandHint(line, block.controlLayout.closeColumn, '×', 'guaReader.closeInline', '关闭'),
+    ];
+    return controls.filter((hint) => range.contains(hint.position));
   }
 
   async shutdown(): Promise<void> {
@@ -228,12 +266,15 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
     this.disposed = true;
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(this.decorationType, []);
+      editor.setDecorations(this.controlBackgroundDecorationType, []);
     }
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
     this.decorationType.dispose();
+    this.controlBackgroundDecorationType.dispose();
     this.codeLensEmitter.dispose();
+    this.inlayHintEmitter.dispose();
     this.status.dispose();
     this.placements.clear();
   }
@@ -252,6 +293,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       this.render(editor);
     }
     this.codeLensEmitter.fire();
+    this.inlayHintEmitter.fire();
     this.refreshStatus();
   }
 
@@ -268,6 +310,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
     const snapshot = this.service.snapshot();
     if (!placement || !snapshot.hasBook || snapshot.decoyMode) {
       editor.setDecorations(this.decorationType, []);
+      editor.setDecorations(this.controlBackgroundDecorationType, []);
       return;
     }
     const appearance = this.service.appearance();
@@ -295,7 +338,8 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
         hoverMessage: `${snapshot.bookTitle} · ${snapshot.chapterTitle} · ${snapshot.pageNumber}/${snapshot.pageCount}`,
         renderOptions: {
           after: {
-            contentText: `${' '.repeat(item.padding)}${delimiters.prefix}${item.content}${delimiters.suffix}`,
+            contentText: `${delimiters.prefix}${item.content}${delimiters.suffix}`,
+            margin: inlineDecorationMargin(item.padding),
             color,
             fontWeight: appearance.followTheme && detectedComment
               ? detectedStyle?.fontWeight ?? 'normal'
@@ -310,6 +354,38 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
         },
       };
     });
+    const controlBackgroundRanges: vscode.Range[] = [];
+    const block = placement.temporaryBlock;
+    if (placement.mode === 'temporaryBlankLines' && block) {
+      const controlLine = Math.min(
+        block.startLine + block.contentLineCapacity,
+        editor.document.lineCount - 1,
+      );
+      controlBackgroundRanges.push(new vscode.Range(
+        controlLine,
+        0,
+        controlLine,
+        block.controlLineText.length,
+      ));
+      options.push({
+        range: new vscode.Range(
+          controlLine,
+          block.controlLayout.metadataStartColumn,
+          controlLine,
+          block.controlLayout.metadataEndColumn,
+        ),
+        renderOptions: {
+          after: {
+            contentText: `${snapshot.chapterTitle}   ${snapshot.pageNumber} / ${snapshot.pageCount}`,
+            color: new vscode.ThemeColor('editorCodeLens.foreground'),
+            backgroundColor: new vscode.ThemeColor('editor.background'),
+            fontStyle: 'normal',
+            fontWeight: 'normal',
+          },
+        },
+      });
+    }
+    editor.setDecorations(this.controlBackgroundDecorationType, controlBackgroundRanges);
     editor.setDecorations(this.decorationType, options);
   }
 
@@ -325,8 +401,15 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       ? document.lineAt(safeAnchor).range.end
       : new vscode.Position(safeAnchor + 1, 0);
     const eol = document.eol === vscode.EndOfLine.CRLF ? '\r\n' : '\n';
+    const controlLayout = layoutInlineControls(temporaryPlacementPadding(document, safeAnchor));
+    const controlLineText = ' '.repeat(controlLayout.lineLength);
     const edit = new vscode.WorkspaceEdit();
-    edit.insert(document.uri, position, eol.repeat(lineCount));
+    edit.insert(document.uri, position, temporaryBlockInsertionText(
+      eol,
+      contentLineCapacity,
+      controlLineText,
+      appendedAtEof,
+    ));
     const key = document.uri.toString();
     this.mutatingDocuments.add(key);
     try {
@@ -341,6 +424,8 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       startLine: safeAnchor + 1,
       lineCount,
       contentLineCapacity,
+      controlLayout,
+      controlLineText,
       appendedAtEof,
       compromised: false,
     };
@@ -358,6 +443,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
         this.placements.delete(key);
         this.clearDecorationsForUri(document.uri);
         this.codeLensEmitter.fire();
+        this.inlayHintEmitter.fire();
         this.refreshStatus();
         if (notifyUnsafe) {
           await vscode.window.showWarningMessage(
@@ -385,6 +471,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
       this.clearDecorationsForUri(document.uri);
     }
     this.codeLensEmitter.fire();
+    this.inlayHintEmitter.fire();
     this.refreshStatus();
     return true;
   }
@@ -426,12 +513,14 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.Disposable 
     }
     this.renderVisibleDocument(event.document.uri);
     this.codeLensEmitter.fire();
+    this.inlayHintEmitter.fire();
   }
 
   private clearDecorationsForUri(uri: vscode.Uri): void {
     for (const editor of vscode.window.visibleTextEditors) {
       if (editor.document.uri.toString() === uri.toString()) {
         editor.setDecorations(this.decorationType, []);
+        editor.setDecorations(this.controlBackgroundDecorationType, []);
       }
     }
   }
@@ -466,12 +555,10 @@ function layoutForPlacement(
         .slice(block.contentLineCapacity - 1)
         .join('  │  ');
     }
-    const indentation = document.lineAt(Math.min(placement.anchor, document.lineCount - 1))
-      .firstNonWhitespaceCharacterIndex;
     return renderedContent
       .map((content, index) => ({
         line: block.startLine + index,
-        padding: Math.min(indentation + 2, 40),
+        padding: block.controlLayout.previousColumn,
         content,
       }))
       .filter((item) => item.line >= 0 && item.line < document.lineCount);
@@ -490,12 +577,34 @@ function layoutForDocument(
   for (let line = anchor; line <= lastLine; line += 1) {
     sourceLines.push(document.lineAt(line).text);
   }
+  const tabSize = editorTabSize(document);
+  return layoutInlineContent(sourceLines, 0, contentLines, tabSize)
+    .map((item) => ({ ...item, line: item.line + anchor }));
+}
+
+function editorTabSize(document: vscode.TextDocument): number {
   const configuredTabSize = vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()
     ? vscode.window.activeTextEditor.options.tabSize
     : 4;
-  const tabSize = typeof configuredTabSize === 'number' ? configuredTabSize : 4;
-  return layoutInlineContent(sourceLines, 0, contentLines, tabSize)
-    .map((item) => ({ ...item, line: item.line + anchor }));
+  return typeof configuredTabSize === 'number' ? configuredTabSize : 4;
+}
+
+function temporaryPlacementPadding(document: vscode.TextDocument, requestedAnchor: number): number {
+  const anchor = Math.min(Math.max(0, requestedAnchor), document.lineCount - 1);
+  const anchorLine = document.lineAt(anchor);
+  const tabSize = editorTabSize(document);
+  const detectedComment = detectCommentPresentation(anchorLine.text, document.languageId);
+  const markerColumn = detectedComment
+    ? commentMarkerVisualColumn(anchorLine.text, detectedComment, tabSize)
+    : undefined;
+  if (markerColumn !== undefined) {
+    return markerColumn;
+  }
+  const indentationColumn = visualWidth(
+    anchorLine.text.slice(0, anchorLine.firstNonWhitespaceCharacterIndex),
+    tabSize,
+  );
+  return Math.min(indentationColumn + 2, 40);
 }
 
 function temporaryBlockDeletionRange(
@@ -509,10 +618,13 @@ function temporaryBlockDeletionRange(
   if (finalBlockLine >= document.lineCount) {
     return undefined;
   }
-  for (let line = block.startLine; line <= finalBlockLine; line += 1) {
+  for (let line = block.startLine; line < finalBlockLine; line += 1) {
     if (document.lineAt(line).text.length !== 0) {
       return undefined;
     }
+  }
+  if (document.lineAt(finalBlockLine).text !== block.controlLineText) {
+    return undefined;
   }
   if (block.appendedAtEof) {
     if (finalBlockLine !== document.lineCount - 1) {
@@ -526,6 +638,21 @@ function temporaryBlockDeletionRange(
     return undefined;
   }
   return new vscode.Range(block.startLine, 0, lineAfterBlock, 0);
+}
+
+function commandHint(
+  line: number,
+  character: number,
+  label: string,
+  command: string,
+  title: string,
+): vscode.InlayHint {
+  const part = new vscode.InlayHintLabelPart(label);
+  part.command = { command, title };
+  const hint = new vscode.InlayHint(new vscode.Position(line, character), [part]);
+  hint.paddingLeft = false;
+  hint.paddingRight = false;
+  return hint;
 }
 
 function storedInlineLayoutMode(modeState: vscode.Memento): InlineLayoutMode | undefined {

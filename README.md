@@ -2,14 +2,14 @@
 
 GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子书阅读插件。它可以读取 TXT/EPUB，在 `Terminal+` 面板中伪装成构建输出，也可以把正文以注释风格显示在代码附近；两种视图共享分页、书库和阅读进度。
 
-> 当前版本：`0.2.0`。安装包同时支持 Windows、macOS 和 Linux；无需为不同操作系统下载不同文件。
+> 当前版本：`0.2.2`。安装包同时支持 Windows、macOS 和 Linux；无需为不同操作系统下载不同文件。
 
 ## 下载
 
 | 编辑器 | 系统要求 | 安装包 |
 | --- | --- | --- |
-| IntelliJ IDEA | IDEA 2024.3 或更高版本 | [下载 `gua-reader-0.2.0.zip`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-0.2.0.zip) |
-| Visual Studio Code | VS Code 1.96 或更高版本 | [下载 `gua-reader-vscode-0.2.0.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.0.vsix) |
+| IntelliJ IDEA | IDEA 2024.3 或更高版本 | [下载 `gua-reader-0.2.2.zip`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-0.2.2.zip) |
+| Visual Studio Code | VS Code 1.96 或更高版本 | [下载 `gua-reader-vscode-0.2.2.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.2.vsix) |
 
 也可以前往 [Releases](https://github.com/596927332/GuaReader/releases/latest) 查看版本说明和校验信息。
 
@@ -30,7 +30,7 @@ GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子�
 
 ### 安装
 
-1. 下载 [`gua-reader-0.2.0.zip`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-0.2.0.zip)，不要解压。
+1. 下载 [`gua-reader-0.2.2.zip`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-0.2.2.zip)，不要解压。
 2. 打开 IDEA 的 `Settings/Preferences | Plugins`。
 3. 点击齿轮按钮，选择 `Install Plugin from Disk...`。
 4. 选择下载的 ZIP，确认安装并按提示重启 IDEA。
@@ -68,7 +68,7 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 
 ### 安装
 
-1. 下载 [`gua-reader-vscode-0.2.0.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.0.vsix)。
+1. 下载 [`gua-reader-vscode-0.2.2.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.2.vsix)。
 2. 打开 VS Code 的 Extensions（扩展）视图。
 3. 点击扩展视图右上角 `...`，选择 `Install from VSIX...`。
 4. 选择下载的 VSIX，安装完成后按提示重新加载窗口。
@@ -76,7 +76,7 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 也可以在终端安装：
 
 ```bash
-code --install-extension gua-reader-vscode-0.2.0.vsix
+code --install-extension gua-reader-vscode-0.2.2.vsix
 ```
 
 ### 使用
