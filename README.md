@@ -95,10 +95,6 @@ code --install-extension gua-reader-vscode-0.2.2-x.vsix
 
 正文会通过 Decoration 对齐真实注释所在列；底部使用 `上一页 / 书名与页数 / 下一页 / 关闭` 文字 CodeLens。操作栏采用 VS Code 原生位置，不与正文列强制对齐，可以直接单击，无需按 Ctrl。
 
-如果开启 Inline 时光标行包含真实注释，例如 `// 说明`、`# note` 或 Javadoc 的 `* text`，虚拟正文会自动沿用相同的注释前缀、空格和当前主题注释样式。切换 VS Code 主题后会自动重新解析；关闭 `GuaReader: Follow Theme` 时，以 GuaReader 的自定义颜色、粗体和斜体设置为准。
-
-启用 Auto Save 时，临时空白行可能在 Inline 开启期间短暂写入文件。正常关闭 Inline 后会自动清理；如果 VS Code 或扩展宿主异常退出，请在提交代码前检查 Git diff。
-
 ### VS Code 默认快捷键
 
 | 操作 | Windows / Linux | macOS |
@@ -146,21 +142,6 @@ code --install-extension gua-reader-vscode-0.2.2-x.vsix
 | `guaReader.showReader` | 显示 Terminal+ |
 | `guaReader.openEditorView` | 打开编辑器阅读视图 |
 | `guaReader.toggleDecoy` | Panic 伪装输出 |
-
-## 源码结构
-
-```text
-.
-├── src/main/java/com/zzo1/guareader  # IntelliJ IDEA 插件
-│   ├── model                         # 书籍、章节和分页
-│   ├── parser                        # TXT / EPUB 解析
-│   ├── service                       # 书库、进度和外观状态
-│   ├── ui                            # Terminal+ 与 Inlay
-│   ├── settings                      # IDEA 设置页
-│   └── action                        # 动作和快捷键
-└── vscode-extension                  # VS Code 扩展
-    └── src                            # 扩展、Webview、Decoration 与测试
-```
 
 ## 开发与构建
 
