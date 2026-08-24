@@ -4,7 +4,7 @@
   "description": "Read TXT and EPUB books from a terminal-styled panel or aligned comment-like editor decorations with CodeLens controls.",
   "version": "0.2.2",
   "publisher": "zzo1",
-  "license": "MIT",
+  "license": "AGPL-3.0-only",
   "repository": {
     "type": "git",
     "url": "https://github.com/596927332/GuaReader.git"

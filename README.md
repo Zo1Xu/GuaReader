@@ -184,4 +184,4 @@ npm run package
 
 GuaReader 只保存电子书原始路径、标题、页码和显示配置，不把正文复制到项目状态。电子书文件由用户在本地选择和读取。
 
-本项目采用 [MIT License](LICENSE)。
+本项目采用 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）。
