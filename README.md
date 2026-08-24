@@ -93,11 +93,6 @@ code --install-extension gua-reader-vscode-0.2.2.vsix
 - `trailingDecoration`（默认）：把正文伪装成现有代码行末尾的虚拟注释，不修改文件。
 - `temporaryBlankLines`：按每页行数在光标下方生成临时空白行，再通过 Decoration 显示正文。关闭 Inline 或进入 Panic 时自动清理仍为空的占位行。
 
-临时空白行模式的底部阅读栏形如 `‹  书名  4 / 8788  ›  ×`：书名和页数仍由 Decoration 渲染，只有上一页、下一页和关闭三个符号是可点击的 InlayHint 命令。控制锚点会使用当前编辑器背景色，避免被尾随空白检查显示为红色。
-
-如果开启 Inline 时光标行包含真实注释，例如 `// 说明`、`# note` 或 Javadoc 的 `* text`，虚拟正文会自动沿用相同的注释前缀、空格和当前主题注释样式。切换 VS Code 主题后会自动重新解析；关闭 `GuaReader: Follow Theme` 时，以 GuaReader 的自定义颜色、粗体和斜体设置为准。
-
-启用 Auto Save 时，临时空白行可能在 Inline 开启期间短暂写入文件。正常关闭 Inline 后会自动清理；如果 VS Code 或扩展宿主异常退出，请在提交代码前检查 Git diff。
 
 ### VS Code 默认快捷键
 
@@ -147,20 +142,6 @@ code --install-extension gua-reader-vscode-0.2.2.vsix
 | `guaReader.openEditorView` | 打开编辑器阅读视图 |
 | `guaReader.toggleDecoy` | Panic 伪装输出 |
 
-## 源码结构
-
-```text
-.
-├── src/main/java/com/zzo1/guareader  # IntelliJ IDEA 插件
-│   ├── model                         # 书籍、章节和分页
-│   ├── parser                        # TXT / EPUB 解析
-│   ├── service                       # 书库、进度和外观状态
-│   ├── ui                            # Terminal+ 与 Inlay
-│   ├── settings                      # IDEA 设置页
-│   └── action                        # 动作和快捷键
-└── vscode-extension                  # VS Code 扩展
-    └── src                            # 扩展、Webview、Decoration 与测试
-```
 
 ## 开发与构建
 
