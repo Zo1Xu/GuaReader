@@ -19,7 +19,7 @@ GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子�
 - 按 EPUB 的实际阅读顺序提取正文。
 - 在底部 `Terminal+` 中以 Gradle 构建输出的外观阅读。
 - 在代码附近以注释风格显示正文，不打断正常编辑。
-- IDEA 使用 Block Inlay；VS Code 使用 Decoration + CodeLens，并提供可选的临时空白行模式。
+- IDEA 使用 Block Inlay；VS Code 正文与元信息使用 Decoration。尾随模式通过 CodeLens 交互；临时空白行模式仅把 `‹`、`›`、`×` 渲染为可执行 InlayHint。
 - VS Code 开启 Inline 时，如果光标所在行已有注释，会复用该行的注释符号与空格，并读取当前颜色主题的 comment token 颜色、粗体、斜体和下划线；字体与字号继承当前编辑器。
 - 面板、代码行阅读和编辑器阅读视图共享当前页与进度。
 - 可设置每页行数、每行字数、字体、字号、颜色、粗体和斜体。
@@ -92,6 +92,8 @@ code --install-extension gua-reader-vscode-0.2.2.vsix
 
 - `trailingDecoration`（默认）：把正文伪装成现有代码行末尾的虚拟注释，不修改文件。
 - `temporaryBlankLines`：按每页行数在光标下方生成临时空白行，再通过 Decoration 显示正文。关闭 Inline 或进入 Panic 时自动清理仍为空的占位行。
+
+临时空白行模式的底部阅读栏形如 `‹  书名  4 / 8788  ›  ×`：书名和页数仍由 Decoration 渲染，只有上一页、下一页和关闭三个符号是可点击的 InlayHint 命令。控制锚点会使用当前编辑器背景色，避免被尾随空白检查显示为红色。
 
 如果开启 Inline 时光标行包含真实注释，例如 `// 说明`、`# note` 或 Javadoc 的 `* text`，虚拟正文会自动沿用相同的注释前缀、空格和当前主题注释样式。切换 VS Code 主题后会自动重新解析；关闭 `GuaReader: Follow Theme` 时，以 GuaReader 的自定义颜色、粗体和斜体设置为准。
 
