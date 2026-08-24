@@ -3,37 +3,13 @@ import test from 'node:test';
 import {
   controlLineAfterContent,
   inlineDecorationMargin,
-  layoutInlineControls,
   layoutInlineContent,
-  temporaryBlockInsertionText,
   visualWidth,
 } from '../core/inlineLayout';
 
 test('decoration indentation uses a non-collapsible CSS character margin', () => {
   assert.equal(inlineDecorationMargin(5), '0 0 0 5ch');
   assert.equal(inlineDecorationMargin(0), undefined);
-});
-
-test('mixed controls reserve three columns between Decoration and command hints', () => {
-  assert.deepEqual(layoutInlineControls(5), {
-    previousColumn: 5,
-    metadataStartColumn: 5,
-    metadataEndColumn: 8,
-    nextColumn: 11,
-    closeColumn: 14,
-    lineLength: 14,
-  });
-});
-
-test('temporary blocks keep the mixed-control scaffold on the final row', () => {
-  assert.equal(
-    temporaryBlockInsertionText('\n', 3, ' '.repeat(14), false),
-    `\n\n\n${' '.repeat(14)}\n`,
-  );
-  assert.equal(
-    temporaryBlockInsertionText('\n', 3, ' '.repeat(14), true),
-    `\n\n\n\n${' '.repeat(14)}`,
-  );
 });
 
 test('inline layout chooses a compact consecutive window and aligns a virtual comment column', () => {

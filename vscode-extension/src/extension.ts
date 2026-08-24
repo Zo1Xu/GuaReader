@@ -20,7 +20,6 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
       webviewOptions: { retainContextWhenHidden: true },
     }),
     vscode.languages.registerCodeLensProvider({ language: '*' }, inlineReader),
-    vscode.languages.registerInlayHintsProvider({ language: '*' }, inlineReader),
     command('guaReader.importBook', async () => {
       const selected = await vscode.window.showOpenDialog({
         canSelectFiles: true,

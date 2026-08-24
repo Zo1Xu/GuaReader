@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.zzo1.guareader"
-version = "0.2.2"
+version = "0.2.2-x"
 
 repositories {
     mavenCentral()
