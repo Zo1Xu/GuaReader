@@ -4,49 +4,10 @@ export interface InlineLayoutLine {
   readonly content: string;
 }
 
-export interface InlineControlLayout {
-  readonly previousColumn: number;
-  readonly metadataStartColumn: number;
-  readonly metadataEndColumn: number;
-  readonly nextColumn: number;
-  readonly closeColumn: number;
-  readonly lineLength: number;
-}
-
 /** Converts visual-column padding into a CSS margin that VS Code will not collapse. */
 export function inlineDecorationMargin(padding: number): string | undefined {
   const columns = Math.max(0, Math.trunc(padding));
   return columns === 0 ? undefined : `0 0 0 ${columns}ch`;
-}
-
-/** Reserves three editor columns between each of the five mixed control-bar parts. */
-export function layoutInlineControls(padding: number): InlineControlLayout {
-  const previousColumn = Math.max(0, Math.trunc(padding));
-  const metadataStartColumn = previousColumn;
-  const metadataEndColumn = metadataStartColumn + 3;
-  const nextColumn = metadataEndColumn + 3;
-  const closeColumn = nextColumn + 3;
-  return {
-    previousColumn,
-    metadataStartColumn,
-    metadataEndColumn,
-    nextColumn,
-    closeColumn,
-    lineLength: closeColumn,
-  };
-}
-
-/** Inserts content rows plus a whitespace-only final row used by mixed controls. */
-export function temporaryBlockInsertionText(
-  eol: string,
-  contentLineCapacity: number,
-  controlLineText: string,
-  appendedAtEof: boolean,
-): string {
-  const contentLines = Math.max(0, Math.trunc(contentLineCapacity));
-  return appendedAtEof
-    ? eol.repeat(contentLines + 1) + controlLineText
-    : eol.repeat(contentLines) + controlLineText + eol;
 }
 
 /** Returns the document line that makes a CodeLens appear immediately below the reading text. */
