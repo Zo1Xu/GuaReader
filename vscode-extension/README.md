@@ -4,7 +4,7 @@ GuaReader 是从同仓库 IntelliJ IDEA 插件移植而来的 VS Code 电子书�
 
 ## 下载与安装
 
-从 GitHub Release 下载 [`gua-reader-vscode-0.2.2-x.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.2-x.vsix)，在 VS Code 扩展视图右上角选择 `... | Install from VSIX...`。Windows、macOS 和 Linux 使用同一个安装包，要求 VS Code 1.96 或更高版本。
+从 GitHub Release 下载 [`gua-reader-vscode-0.2.2-x.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.2.2-x/gua-reader-vscode-0.2.2-x.vsix)，在 VS Code 扩展视图右上角选择 `... | Install from VSIX...`。Windows、macOS 和 Linux 使用同一个安装包，要求 VS Code 1.96 或更高版本。
 
 ## 功能
 

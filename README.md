@@ -8,10 +8,10 @@ GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子�
 
 | 编辑器 | 系统要求 | 安装包 |
 | --- | --- | --- |
-| IntelliJ IDEA | IDEA 2024.3 或更高版本 | [下载 `gua-reader-0.2.2-x.zip`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-0.2.2-x.zip) |
-| Visual Studio Code | VS Code 1.96 或更高版本 | [下载 `gua-reader-vscode-0.2.2-x.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.2-x.vsix) |
+| IntelliJ IDEA | IDEA 2024.3 或更高版本 | [下载 `gua-reader-0.2.2-x.zip`](https://github.com/596927332/GuaReader/releases/download/v0.2.2-x/gua-reader-0.2.2-x.zip) |
+| Visual Studio Code | VS Code 1.96 或更高版本 | [下载 `gua-reader-vscode-0.2.2-x.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.2.2-x/gua-reader-vscode-0.2.2-x.vsix) |
 
-也可以前往 [Releases](https://github.com/596927332/GuaReader/releases/latest) 查看版本说明和校验信息。
+也可以前往 [`v0.2.2-x` Release](https://github.com/596927332/GuaReader/releases/tag/v0.2.2-x) 查看版本说明。
 
 ## 主要功能
 
@@ -30,7 +30,7 @@ GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子�
 
 ### 安装
 
-1. 下载 [`gua-reader-0.2.2-x.zip`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-0.2.2-x.zip)，不要解压。
+1. 下载 [`gua-reader-0.2.2-x.zip`](https://github.com/596927332/GuaReader/releases/download/v0.2.2-x/gua-reader-0.2.2-x.zip)，不要解压。
 2. 打开 IDEA 的 `Settings/Preferences | Plugins`。
 3. 点击齿轮按钮，选择 `Install Plugin from Disk...`。
 4. 选择下载的 ZIP，确认安装并按提示重启 IDEA。
@@ -68,7 +68,7 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 
 ### 安装
 
-1. 下载 [`gua-reader-vscode-0.2.2-x.vsix`](https://github.com/596927332/GuaReader/releases/latest/download/gua-reader-vscode-0.2.2-x.vsix)。
+1. 下载 [`gua-reader-vscode-0.2.2-x.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.2.2-x/gua-reader-vscode-0.2.2-x.vsix)。
 2. 打开 VS Code 的 Extensions（扩展）视图。
 3. 点击扩展视图右上角 `...`，选择 `Install from VSIX...`。
 4. 选择下载的 VSIX，安装完成后按提示重新加载窗口。
