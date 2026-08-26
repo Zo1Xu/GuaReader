@@ -51,7 +51,12 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
       if (!message || typeof message !== 'object' || !('action' in message)) {
         return;
       }
-      const action = (message as { action?: unknown }).action;
+      const value = message as { action?: unknown; pageNumber?: unknown };
+      const action = value.action;
+      if (action === 'goToPage' && typeof value.pageNumber === 'number') {
+        void vscode.commands.executeCommand('guaReader.goToPage', value.pageNumber);
+        return;
+      }
       const command = actionCommands.get(typeof action === 'string' ? action : '');
       if (command) {
         void vscode.commands.executeCommand(command);
@@ -96,7 +101,7 @@ function payload(snapshot: ReaderSnapshot, appearance: ReaderAppearance): object
     status = 'build finished';
   } else if (!snapshot.hasBook) {
     session = '$ gua-reader --open <book.txt|book.epub>';
-    transcript = `GuaReader 0.2.2\n\n${snapshot.content}${snapshot.errorMessage ? `\n\n[ERROR] ${snapshot.errorMessage}` : ''}\n\n$ _`;
+    transcript = `GuaReader 0.3.0\n\n${snapshot.content}${snapshot.errorMessage ? `\n\n[ERROR] ${snapshot.errorMessage}` : ''}\n\n$ _`;
     status = 'no active book';
   } else {
     session = '$ ./gradlew build';
@@ -111,6 +116,8 @@ function payload(snapshot: ReaderSnapshot, appearance: ReaderAppearance): object
     title: snapshot.bookTitle,
     chapter: snapshot.chapterTitle,
     progress: snapshot.progress,
+    pageNumber: snapshot.pageNumber,
+    pageCount: snapshot.pageCount,
     decoyMode: snapshot.decoyMode,
     hasBook: snapshot.hasBook,
     appearance,
@@ -189,6 +196,22 @@ function html(webview: vscode.Webview): string {
     }
     .progress { height: 2px; margin-top: 9px; background: var(--vscode-progressBar-background); transform-origin: left; }
     .status { padding-top: 6px; color: var(--vscode-descriptionForeground); font-size: .9em; }
+    .page-status { display: inline-flex; align-items: baseline; }
+    .page-status[hidden] { display: none; }
+    .page-input {
+      min-width: 1ch;
+      padding: 0 1px;
+      color: inherit;
+      background: transparent;
+      border: 0;
+      border-bottom: 1px solid transparent;
+      border-radius: 0;
+      outline: none;
+      font: inherit;
+      text-align: right;
+    }
+    .page-input:hover { border-bottom-color: var(--vscode-input-border, var(--vscode-descriptionForeground)); }
+    .page-input:focus { border-bottom-color: var(--vscode-focusBorder); }
     body.custom { color: var(--reader-fg); background: var(--reader-bg); font-family: var(--reader-font), monospace; font-size: var(--reader-size); }
     body.bold pre { font-weight: 700; }
     body.italic pre { font-style: italic; }
@@ -214,12 +237,47 @@ function html(webview: vscode.Webview): string {
     <div class="meta"><span id="title"></span><span id="chapter"></span></div>
     <pre id="transcript" aria-live="polite"></pre>
     <div id="progress" class="progress"></div>
-    <div id="status" class="status"></div>
+    <div class="status">
+      <span id="statusText"></span>
+      <form id="pageStatus" class="page-status" hidden>
+        <span id="progressText"></span><span aria-hidden="true">&nbsp; · &nbsp;</span>
+        <input id="pageNumber" class="page-input" type="text" inputmode="numeric" aria-label="当前页码">
+        <span aria-hidden="true">&nbsp;/&nbsp;</span><span id="pageCount"></span>
+      </form>
+    </div>
   </main>
   <script nonce="${nonce}">
     const vscode = acquireVsCodeApi();
+    const statusText = document.getElementById('statusText');
+    const pageStatus = document.getElementById('pageStatus');
+    const pageNumber = document.getElementById('pageNumber');
+    const pageCount = document.getElementById('pageCount');
+    const progressText = document.getElementById('progressText');
+    let renderedPageNumber = 0;
+    let renderedPageCount = 0;
     document.querySelectorAll('[data-action]').forEach((button) => {
       button.addEventListener('click', () => vscode.postMessage({ action: button.dataset.action }));
+    });
+    pageNumber.addEventListener('focus', () => pageNumber.select());
+    pageNumber.addEventListener('input', () => pageNumber.setCustomValidity(''));
+    pageNumber.addEventListener('keydown', (event) => {
+      if (event.key === 'Escape') {
+        event.preventDefault();
+        pageNumber.value = String(renderedPageNumber);
+        pageNumber.blur();
+      }
+    });
+    pageStatus.addEventListener('submit', (event) => {
+      event.preventDefault();
+      const requestedPage = Number(pageNumber.value.trim());
+      if (!Number.isInteger(requestedPage) || requestedPage < 1 || requestedPage > renderedPageCount) {
+        pageNumber.setCustomValidity('请输入 1-' + renderedPageCount + ' 之间的整数页码');
+        pageNumber.reportValidity();
+        pageNumber.select();
+        return;
+      }
+      pageNumber.setCustomValidity('');
+      vscode.postMessage({ action: 'goToPage', pageNumber: requestedPage });
     });
     window.addEventListener('message', (event) => {
       const data = event.data;
@@ -228,7 +286,21 @@ function html(webview: vscode.Webview): string {
       document.getElementById('title').textContent = data.decoyMode ? '' : data.title;
       document.getElementById('chapter').textContent = data.decoyMode ? '' : data.chapter;
       document.getElementById('transcript').textContent = data.transcript;
-      document.getElementById('status').textContent = data.status;
+      renderedPageNumber = data.pageNumber;
+      renderedPageCount = data.pageCount;
+      const showPageStatus = data.hasBook && !data.decoyMode;
+      statusText.hidden = showPageStatus;
+      pageStatus.hidden = !showPageStatus;
+      if (showPageStatus) {
+        statusText.textContent = '';
+        progressText.textContent = data.progress.toFixed(1) + '%';
+        pageNumber.value = String(data.pageNumber);
+        pageNumber.style.width = Math.max(1, String(data.pageCount).length) + 'ch';
+        pageNumber.title = '输入 1-' + data.pageCount + ' 之间的页码，按 Enter 跳转';
+        pageCount.textContent = String(data.pageCount);
+      } else {
+        statusText.textContent = data.status;
+      }
       document.getElementById('progress').style.transform = 'scaleX(' + Math.max(0, Math.min(1, data.progress / 100)) + ')';
       const appearance = data.appearance;
       document.body.classList.toggle('custom', !appearance.followTheme);

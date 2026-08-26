@@ -2,21 +2,17 @@ import * as vscode from 'vscode';
 import { Book, BookPage, PaginationOptions, clamp } from './core/model';
 import { paginate, matchingPageIndex } from './core/paginator';
 import { parseBook } from './core/parsers';
+import {
+  mergePersistedStates,
+  PersistedState,
+  StoredBook,
+} from './core/persistedState';
 
-const STATE_KEY = 'guaReader.state.v1';
+const GLOBAL_STATE_KEY = 'guaReader.state.v2';
+const LEGACY_WORKSPACE_STATE_KEY = 'guaReader.state.v1';
+const WORKSPACE_MIGRATION_KEY = 'guaReader.state.v2.migrated';
 
-export interface StoredBook {
-  readonly id: string;
-  readonly title: string;
-  readonly sourcePath: string;
-  readonly pageIndex: number;
-  readonly lastOpenedEpochMilli: number;
-}
-
-interface PersistedState {
-  readonly activeBookId: string;
-  readonly books: readonly StoredBook[];
-}
+export type { StoredBook } from './core/persistedState';
 
 export interface ReaderAppearance {
   readonly followTheme: boolean;
@@ -52,12 +48,23 @@ export class ReaderService implements vscode.Disposable {
   private pages: readonly BookPage[] = [];
   private loadError: string | undefined;
   private decoyMode = false;
+  private needsWorkspaceMigration: boolean;
 
   constructor(private readonly context: vscode.ExtensionContext) {
-    this.state = sanitizeState(context.workspaceState.get<PersistedState>(STATE_KEY));
+    const globalState = context.globalState.get<unknown>(GLOBAL_STATE_KEY);
+    this.needsWorkspaceMigration = !context.workspaceState.get<boolean>(WORKSPACE_MIGRATION_KEY, false);
+    const legacyState = this.needsWorkspaceMigration
+      ? context.workspaceState.get<unknown>(LEGACY_WORKSPACE_STATE_KEY)
+      : undefined;
+    this.state = mergePersistedStates(globalState, legacyState);
   }
 
   async initialize(): Promise<void> {
+    if (this.needsWorkspaceMigration) {
+      await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
+      await this.context.workspaceState.update(WORKSPACE_MIGRATION_KEY, true);
+      this.needsWorkspaceMigration = false;
+    }
     await this.ensureActiveLoaded();
   }
 
@@ -88,7 +95,11 @@ export class ReaderService implements vscode.Disposable {
     if (!entry || entry.pageIndex >= this.pages.length - 1) {
       return false;
     }
-    this.replaceEntry({ ...entry, pageIndex: entry.pageIndex + 1 });
+    this.replaceEntry({
+      ...entry,
+      pageIndex: entry.pageIndex + 1,
+      lastOpenedEpochMilli: Date.now(),
+    });
     await this.persistAndFire();
     return true;
   }
@@ -98,8 +109,25 @@ export class ReaderService implements vscode.Disposable {
     if (!entry || entry.pageIndex <= 0) {
       return false;
     }
-    this.replaceEntry({ ...entry, pageIndex: entry.pageIndex - 1 });
+    this.replaceEntry({
+      ...entry,
+      pageIndex: entry.pageIndex - 1,
+      lastOpenedEpochMilli: Date.now(),
+    });
     await this.persistAndFire();
+    return true;
+  }
+
+  async goToPage(pageNumber: number): Promise<boolean> {
+    const entry = this.activeEntry();
+    if (!entry || !Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > this.pages.length) {
+      return false;
+    }
+    const pageIndex = pageNumber - 1;
+    if (entry.pageIndex !== pageIndex) {
+      this.replaceEntry({ ...entry, pageIndex, lastOpenedEpochMilli: Date.now() });
+      await this.persistAndFire();
+    }
     return true;
   }
 
@@ -111,7 +139,7 @@ export class ReaderService implements vscode.Disposable {
       if (entry) {
         const pageIndex = current ? matchingPageIndex(this.pages, current) : 0;
         this.replaceEntry({ ...entry, pageIndex: clamp(pageIndex, 0, this.pages.length - 1) });
-        await this.context.workspaceState.update(STATE_KEY, this.state);
+        await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
       }
     }
     this.changedEmitter.fire();
@@ -211,7 +239,7 @@ export class ReaderService implements vscode.Disposable {
       this.pages = paginate(this.activeBook, this.paginationOptions());
       if (entry.pageIndex >= this.pages.length) {
         this.replaceEntry({ ...entry, pageIndex: Math.max(0, this.pages.length - 1) });
-        await this.context.workspaceState.update(STATE_KEY, this.state);
+        await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
       }
       this.loadError = undefined;
     } catch (error) {
@@ -250,28 +278,9 @@ export class ReaderService implements vscode.Disposable {
   }
 
   private async persistAndFire(): Promise<void> {
-    await this.context.workspaceState.update(STATE_KEY, this.state);
+    await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
     this.changedEmitter.fire();
   }
-}
-
-function sanitizeState(value: PersistedState | undefined): PersistedState {
-  if (!value || !Array.isArray(value.books)) {
-    return { activeBookId: '', books: [] };
-  }
-  const books = value.books
-    .filter((entry) => entry && typeof entry.id === 'string' && typeof entry.sourcePath === 'string')
-    .map((entry) => ({
-      id: entry.id,
-      title: typeof entry.title === 'string' && entry.title.trim() ? entry.title : '未命名',
-      sourcePath: entry.sourcePath,
-      pageIndex: Math.max(0, Number.isFinite(entry.pageIndex) ? Math.trunc(entry.pageIndex) : 0),
-      lastOpenedEpochMilli: Number.isFinite(entry.lastOpenedEpochMilli) ? entry.lastOpenedEpochMilli : 0,
-    }));
-  return {
-    activeBookId: typeof value.activeBookId === 'string' ? value.activeBookId : '',
-    books,
-  };
 }
 
 function normalizeColor(value: string, fallback: string): string {

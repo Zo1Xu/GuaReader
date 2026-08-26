@@ -52,6 +52,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
     }),
     command('guaReader.previousPage', () => service.previousPage()),
     command('guaReader.nextPage', () => service.nextPage()),
+    command('guaReader.goToPage', (requestedPage) => goToPage(service, requestedPage)),
     command('guaReader.toggleInline', () => inlineReader.toggleAtActiveEditor()),
     command('guaReader.chooseInlineMode', () => inlineReader.chooseAtActiveEditor()),
     command('guaReader.closeInline', () => inlineReader.close()),
@@ -90,4 +91,47 @@ function command(commandId: string, callback: (...args: unknown[]) => unknown): 
 
 async function showReader(): Promise<void> {
   await vscode.commands.executeCommand('workbench.view.extension.guaReaderPanel');
+}
+
+async function goToPage(service: ReaderService, requestedPage: unknown): Promise<boolean> {
+  const snapshot = service.snapshot();
+  if (!snapshot.hasBook) {
+    await vscode.window.showInformationMessage('请先导入 TXT 或 EPUB 电子书。');
+    return false;
+  }
+
+  let pageNumber: number;
+  if (typeof requestedPage === 'number') {
+    pageNumber = requestedPage;
+  } else {
+    const currentPage = String(snapshot.pageNumber);
+    const input = await vscode.window.showInputBox({
+      title: 'GuaReader：跳转页码',
+      prompt: `输入页码（1-${snapshot.pageCount}）`,
+      value: currentPage,
+      valueSelection: [0, currentPage.length],
+      validateInput: (value) => validatePageNumber(value, snapshot.pageCount),
+    });
+    if (input === undefined) {
+      return false;
+    }
+    pageNumber = Number(input.trim());
+  }
+
+  if (!Number.isInteger(pageNumber) || pageNumber < 1 || pageNumber > snapshot.pageCount) {
+    await vscode.window.showWarningMessage(`页码必须是 1-${snapshot.pageCount} 之间的整数。`);
+    return false;
+  }
+  return service.goToPage(pageNumber);
+}
+
+function validatePageNumber(value: string, pageCount: number): string | undefined {
+  const candidate = value.trim();
+  if (!/^\d+$/.test(candidate)) {
+    return `请输入 1-${pageCount} 之间的整数页码`;
+  }
+  const pageNumber = Number(candidate);
+  return pageNumber >= 1 && pageNumber <= pageCount
+    ? undefined
+    : `页码范围是 1-${pageCount}`;
 }

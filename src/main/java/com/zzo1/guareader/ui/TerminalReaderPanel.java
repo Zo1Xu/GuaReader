@@ -15,6 +15,7 @@ import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBPanel;
 import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextArea;
+import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.JBUI;
 import com.zzo1.guareader.service.ReaderAppearance;
 import com.zzo1.guareader.service.ReaderListener;
@@ -31,14 +32,20 @@ import javax.swing.JButton;
 import javax.swing.JComponent;
 import javax.swing.KeyStroke;
 import javax.swing.JPanel;
+import javax.swing.SwingConstants;
+import javax.swing.SwingUtilities;
 import java.awt.event.ActionEvent;
+import java.awt.event.FocusAdapter;
+import java.awt.event.FocusEvent;
 import java.awt.event.InputEvent;
 import java.awt.event.KeyEvent;
 import java.awt.BorderLayout;
+import java.awt.CardLayout;
 import java.awt.Color;
 import java.awt.Dimension;
 import java.awt.FlowLayout;
 import java.awt.Font;
+import java.awt.Toolkit;
 
 public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> implements Disposable {
     private static final String DECOY_OUTPUT = """
@@ -60,8 +67,16 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
     private final JBTextArea output = new JBTextArea();
     private final JBLabel sessionLabel = new JBLabel();
     private final JBLabel statusLabel = new JBLabel();
+    private final JBLabel progressLabel = new JBLabel();
+    private final JBTextField pageNumberField = new JBTextField();
+    private final JBLabel pageCountLabel = new JBLabel();
+    private final CardLayout statusCardLayout = new CardLayout();
+    private final JPanel statusCards = new JBPanel<>(statusCardLayout);
     private final JButton floatButton = compactButton("Float", "Toggle floating window mode");
     private final ReaderListener listener = this::scheduleRender;
+
+    private static final String STATUS_MESSAGE_CARD = "message";
+    private static final String STATUS_PAGE_CARD = "page";
 
     public TerminalReaderPanel(Project project) {
         super(new BorderLayout());
@@ -135,8 +150,70 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         status.setBorder(JBUI.Borders.emptyTop(6));
         status.add(new JBLabel("Gradle Daemon"));
         status.add(Box.createHorizontalGlue());
-        status.add(statusLabel);
+
+        JPanel pageStatus = new JBPanel<>(new FlowLayout(FlowLayout.RIGHT, 0, 0));
+        pageNumberField.setColumns(1);
+        pageNumberField.setHorizontalAlignment(SwingConstants.RIGHT);
+        pageNumberField.setBorder(JBUI.Borders.empty(0, 2));
+        pageNumberField.setOpaque(false);
+        pageNumberField.setToolTipText("Enter a page number and press Enter");
+        pageNumberField.getAccessibleContext().setAccessibleName("Current page number");
+        pageNumberField.getAccessibleContext().setAccessibleDescription("Enter a page number and press Enter to jump");
+        pageNumberField.addActionListener(event -> submitPageNumber());
+        pageNumberField.addFocusListener(new FocusAdapter() {
+            @Override
+            public void focusGained(FocusEvent event) {
+                SwingUtilities.invokeLater(pageNumberField::selectAll);
+            }
+        });
+        pageNumberField.getInputMap(JComponent.WHEN_FOCUSED).put(
+                KeyStroke.getKeyStroke(KeyEvent.VK_ESCAPE, 0),
+                "reader.cancelPageJump"
+        );
+        pageNumberField.getActionMap().put("reader.cancelPageJump", new AbstractAction() {
+            @Override
+            public void actionPerformed(ActionEvent event) {
+                restorePageNumber();
+            }
+        });
+        pageStatus.add(progressLabel);
+        pageStatus.add(pageNumberField);
+        pageStatus.add(pageCountLabel);
+
+        statusCards.add(statusLabel, STATUS_MESSAGE_CARD);
+        statusCards.add(pageStatus, STATUS_PAGE_CARD);
+        status.add(statusCards);
         return status;
+    }
+
+    private void submitPageNumber() {
+        ReaderSnapshot snapshot = service.snapshot();
+        if (!snapshot.hasBook() || snapshot.decoyMode()) {
+            restorePageNumber();
+            return;
+        }
+        try {
+            int pageNumber = Integer.parseInt(pageNumberField.getText().trim());
+            if (!service.goToPage(pageNumber)) {
+                rejectPageNumber(snapshot.pageCount());
+            }
+        } catch (NumberFormatException ignored) {
+            rejectPageNumber(snapshot.pageCount());
+        }
+    }
+
+    private void rejectPageNumber(int pageCount) {
+        Toolkit.getDefaultToolkit().beep();
+        pageNumberField.setToolTipText("Page number must be between 1 and " + pageCount);
+        pageNumberField.selectAll();
+    }
+
+    private void restorePageNumber() {
+        ReaderSnapshot snapshot = service.snapshot();
+        if (snapshot.hasBook()) {
+            pageNumberField.setText(Integer.toString(snapshot.pageNumber()));
+            pageNumberField.selectAll();
+        }
     }
 
     private void toggleFloating() {
@@ -173,15 +250,22 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
             sessionLabel.setText("$ ./gradlew test --console=plain");
             output.setText(DECOY_OUTPUT);
             statusLabel.setText("process finished with exit code 0");
+            statusCardLayout.show(statusCards, STATUS_MESSAGE_CARD);
         } else if (!snapshot.hasBook()) {
             sessionLabel.setText("$ gua-reader --open <book.txt|book.epub>");
             String error = snapshot.errorMessage() == null ? "" : "\n\n[ERROR] " + snapshot.errorMessage();
-            output.setText("GuaReader 0.2.2\n\n" + snapshot.content() + error + "\n\n$ _");
+            output.setText("GuaReader 0.3.0\n\n" + snapshot.content() + error + "\n\n$ _");
             statusLabel.setText("no active book");
+            statusCardLayout.show(statusCards, STATUS_MESSAGE_CARD);
         } else {
             sessionLabel.setText("$ ./gradlew build");
             output.setText(TerminalTranscriptFormatter.format(snapshot));
-            statusLabel.setText(String.format("%5.1f%%  ·  %d / %d", snapshot.progress(), snapshot.pageNumber(), snapshot.pageCount()));
+            progressLabel.setText(String.format("%5.1f%%  ·  ", snapshot.progress()));
+            pageNumberField.setColumns(Math.max(1, Integer.toString(snapshot.pageCount()).length()));
+            pageNumberField.setText(Integer.toString(snapshot.pageNumber()));
+            pageNumberField.setToolTipText("Enter a page number from 1 to " + snapshot.pageCount() + " and press Enter");
+            pageCountLabel.setText(" / " + snapshot.pageCount());
+            statusCardLayout.show(statusCards, STATUS_PAGE_CARD);
         }
         output.setCaretPosition(0);
     }

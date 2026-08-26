@@ -68,7 +68,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
   ) {
     this.commentThemeStyle = new CommentThemeStyleProvider(() => this.refreshAll());
     this.preferredMode = storedInlineLayoutMode(modeState);
-    this.status.command = 'guaReader.nextPage';
+    this.status.command = 'guaReader.goToPage';
     this.disposables.push(
       service.onDidChange(() => void this.handleServiceChange()),
       vscode.window.onDidChangeActiveTextEditor(() => this.refreshStatus()),
@@ -536,8 +536,8 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
     const temporary = placement.mode === 'temporaryBlankLines' ? ' · 临时空白行' : '';
     this.status.text = `$(book) ${snapshot.pageNumber}/${snapshot.pageCount}${temporary}`;
     this.status.tooltip = placement.mode === 'temporaryBlankLines'
-      ? `${snapshot.bookTitle} · ${snapshot.chapterTitle}\n点击进入下一页；关闭 Inline 时清理临时空白行`
-      : `${snapshot.bookTitle} · ${snapshot.chapterTitle}\n点击进入下一页`;
+      ? `${snapshot.bookTitle} · ${snapshot.chapterTitle}\n点击输入页码；关闭 Inline 时清理临时空白行`
+      : `${snapshot.bookTitle} · ${snapshot.chapterTitle}\n点击输入页码并跳转`;
     this.status.show();
   }
 }

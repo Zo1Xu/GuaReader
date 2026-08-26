@@ -1,6 +1,6 @@
 package com.zzo1.guareader.service;
 
-import com.intellij.openapi.components.PersistentStateComponent;
+import com.intellij.openapi.components.PersistentStateComponentWithModificationTracker;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.components.State;
 import com.intellij.openapi.components.Storage;
@@ -22,12 +22,15 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.atomic.AtomicLong;
 
 @Service(Service.Level.PROJECT)
 @State(name = "GuaReaderProjectState", storages = @Storage(StoragePathMacros.WORKSPACE_FILE))
-public final class ReaderProjectService implements PersistentStateComponent<ReaderProjectService.ReaderState> {
+public final class ReaderProjectService implements PersistentStateComponentWithModificationTracker<ReaderProjectService.ReaderState> {
+    private final Project project;
     private final BookParserRegistry parserRegistry = new BookParserRegistry();
     private final CopyOnWriteArrayList<ReaderListener> listeners = new CopyOnWriteArrayList<>();
+    private final AtomicLong stateModificationCount = new AtomicLong();
 
     private ReaderState state = new ReaderState();
     private Book activeBook;
@@ -36,6 +39,7 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
     private boolean decoyMode;
 
     public ReaderProjectService(Project project) {
+        this.project = project;
     }
 
     public static ReaderProjectService getInstance(Project project) {
@@ -45,6 +49,11 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
     @Override
     public @NotNull ReaderState getState() {
         return state;
+    }
+
+    @Override
+    public long getStateModificationCount() {
+        return stateModificationCount.get();
     }
 
     @Override
@@ -91,6 +100,7 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
         activeBook = book;
         initializeSharedPages(book, entry);
         loadError = null;
+        markStateChanged();
         fireChanged();
     }
 
@@ -116,6 +126,7 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
         BookEntry entry = activeEntry();
         if (entry != null && entry.pageIndex < pages.size() - 1) {
             setSharedPageIndex(entry, entry.pageIndex + 1);
+            markStateChanged();
             fireChanged();
         }
     }
@@ -125,8 +136,24 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
         BookEntry entry = activeEntry();
         if (entry != null && entry.pageIndex > 0) {
             setSharedPageIndex(entry, entry.pageIndex - 1);
+            markStateChanged();
             fireChanged();
         }
+    }
+
+    public synchronized boolean goToPage(int pageNumber) {
+        ensureActiveLoaded();
+        BookEntry entry = activeEntry();
+        if (entry == null || pageNumber < 1 || pageNumber > pages.size()) {
+            return false;
+        }
+        int pageIndex = pageNumber - 1;
+        if (entry.pageIndex != pageIndex) {
+            setSharedPageIndex(entry, pageIndex);
+            markStateChanged();
+            fireChanged();
+        }
+        return true;
     }
 
     public synchronized void nextInlayPage() {
@@ -216,6 +243,7 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
                 setSharedPageIndex(entry, newIndex);
             }
         }
+        markStateChanged();
         fireChanged();
     }
 
@@ -248,6 +276,7 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
             activeBook = parserRegistry.parse(Path.of(entry.sourcePath));
             initializeSharedPages(activeBook, entry);
             loadError = null;
+            markStateChanged();
         } catch (Exception exception) {
             loadError = "源文件不可用：" + exception.getMessage();
         }
@@ -322,6 +351,13 @@ public final class ReaderProjectService implements PersistentStateComponent<Read
             }
         }
         return nearest;
+    }
+
+    private void markStateChanged() {
+        stateModificationCount.incrementAndGet();
+        if (project != null && !project.isDisposed()) {
+            project.scheduleSave();
+        }
     }
 
     private void fireChanged() {

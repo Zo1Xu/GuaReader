@@ -10,6 +10,7 @@ import java.nio.file.Path;
 import java.util.List;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class ReaderProjectServiceTest {
@@ -70,6 +71,32 @@ class ReaderProjectServiceTest {
         assertEquals(5, service.getState().books.getFirst().pageIndex);
         assertEquals(5, service.getState().books.getFirst().inlayPageIndex);
         assertTrue(service.getState().books.getFirst().sharedPaginationMigrated);
+    }
+
+    @Test
+    void jumpsToOneBasedPageAndRejectsOutOfRangeValues() {
+        Book book = sampleBook();
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.activate(book);
+        int pageCount = service.snapshot().pageCount();
+
+        assertTrue(service.goToPage(pageCount));
+        assertEquals(pageCount, service.snapshot().pageNumber());
+
+        assertFalse(service.goToPage(0));
+        assertFalse(service.goToPage(pageCount + 1));
+        assertEquals(pageCount, service.snapshot().pageNumber());
+    }
+
+    @Test
+    void marksPersistentStateAsModifiedWhenProgressChanges() {
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.activate(sampleBook());
+        long afterActivation = service.getStateModificationCount();
+
+        service.nextPage();
+
+        assertTrue(service.getStateModificationCount() > afterActivation);
     }
 
     private static Book sampleBook() {
