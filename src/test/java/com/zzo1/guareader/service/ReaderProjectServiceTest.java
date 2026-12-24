@@ -1,9 +1,12 @@
 package com.zzo1.guareader.service;
 
+import com.intellij.openapi.util.JDOMUtil;
+import com.intellij.util.xmlb.XmlSerializer;
 import com.zzo1.guareader.model.Book;
 import com.zzo1.guareader.model.BookPage;
 import com.zzo1.guareader.model.Chapter;
 import com.zzo1.guareader.model.InlayPaginator;
+import org.jdom.Element;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.io.TempDir;
 
@@ -247,6 +250,49 @@ class ReaderProjectServiceTest {
         pendingLoads.remove().run();
         assertTrue(service.snapshot().errorMessage().startsWith("源文件不可用"));
         assertTrue(pendingLoads.isEmpty());
+    }
+
+    @Test
+    void handsOutPersistentStateThatLaterChangesDoNotTouch() {
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.activate(distinctBook("first"));
+        service.activate(distinctBook("second"));
+        setLinesPerPage(service, 4);
+        service.goToPage(5);
+
+        ReaderProjectService.ReaderState saved = service.getState();
+        int opened = 0;
+        // The IDE serializes the state on its own thread while the reader keeps changing it.
+        for (ReaderProjectService.BookEntry ignored : saved.books) {
+            service.activate(distinctBook("opened-while-saving-" + opened++));
+        }
+        service.activate(distinctBook("second"));
+        service.goToPage(9);
+        setLinesPerPage(service, 7);
+
+        assertEquals(2, saved.books.size());
+        assertEquals("second", saved.activeBookId);
+        assertEquals(4, saved.inlayMaxLines);
+        assertEquals(4, saved.books.getLast().pageIndex);
+        assertEquals(4, service.getState().books.size());
+        assertEquals(7, service.getState().inlayMaxLines);
+    }
+
+    @Test
+    void survivesTheRoundTripThroughTheStateFile() {
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.activate(distinctBook("first"));
+        service.goToPage(12);
+        setLinesPerPage(service, 7);
+        Element saved = XmlSerializer.serialize(service.getState());
+
+        ReaderProjectService restarted = new ReaderProjectService(null);
+        restarted.loadState(XmlSerializer.deserialize(saved, ReaderProjectService.ReaderState.class));
+
+        assertEquals(JDOMUtil.write(saved), JDOMUtil.write(XmlSerializer.serialize(restarted.getState())));
+        restarted.activate(distinctBook("first"));
+        setLinesPerPage(restarted, 3);
+        assertEquals(12, restarted.snapshot().pageNumber());
     }
 
     @Test

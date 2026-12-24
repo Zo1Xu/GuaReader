@@ -79,8 +79,17 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     @Override
     public @NotNull ReaderState getState() {
+        // The IDE serializes the result on its own thread after this lock is released, so it needs its own copy.
         synchronized (stateLock) {
-            return state;
+            ReaderState copy = new ReaderState();
+            XmlSerializerUtil.copyBean(state, copy);
+            copy.books = new ArrayList<>(state.books.size());
+            for (BookEntry entry : state.books) {
+                BookEntry entryCopy = new BookEntry();
+                XmlSerializerUtil.copyBean(entry, entryCopy);
+                copy.books.add(entryCopy);
+            }
+            return copy;
         }
     }
 
