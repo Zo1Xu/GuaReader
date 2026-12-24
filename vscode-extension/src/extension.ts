@@ -9,7 +9,10 @@ let activeReaderService: ReaderService | undefined;
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const service = new ReaderService(context);
   await service.initialize();
-  const viewProvider = new ReaderViewProvider(service);
+  const extensionVersion = typeof context.extension.packageJSON?.version === 'string'
+    ? context.extension.packageJSON.version
+    : '0.3.0';
+  const viewProvider = new ReaderViewProvider(service, extensionVersion);
   const inlineReader = new InlineReader(service, context.globalState);
   activeInlineReader = inlineReader;
   activeReaderService = service;
