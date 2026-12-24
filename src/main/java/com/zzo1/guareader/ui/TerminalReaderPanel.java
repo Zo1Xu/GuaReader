@@ -2,6 +2,7 @@ package com.zzo1.guareader.ui;
 
 import com.intellij.openapi.Disposable;
 import com.intellij.openapi.application.ApplicationManager;
+import com.intellij.openapi.editor.colors.EditorColorsListener;
 import com.intellij.openapi.editor.colors.EditorColorsManager;
 import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.fileEditor.FileEditorManager;
@@ -10,6 +11,7 @@ import com.intellij.openapi.project.Project;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.openapi.wm.ToolWindowType;
+import com.intellij.openapi.wm.ex.ToolWindowManagerListener;
 import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBPanel;
@@ -23,15 +25,17 @@ import com.zzo1.guareader.service.ReaderProjectService;
 import com.zzo1.guareader.service.ReaderSnapshot;
 import com.zzo1.guareader.settings.ReaderSettingsConfigurable;
 import com.zzo1.guareader.ui.inlay.InlayReaderManager;
+import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
-import javax.swing.BorderFactory;
 import javax.swing.AbstractAction;
+import javax.swing.BorderFactory;
 import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComponent;
-import javax.swing.KeyStroke;
 import javax.swing.JPanel;
+import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
 import java.awt.event.ActionEvent;
@@ -90,6 +94,24 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         bindFocusedShortcuts();
 
         service.addListener(listener);
+        ApplicationManager.getApplication().getMessageBus().connect(this).subscribe(
+                EditorColorsManager.TOPIC,
+                new EditorColorsListener() {
+                    @Override
+                    public void globalSchemeChange(@Nullable EditorColorsScheme scheme) {
+                        scheduleRender();
+                    }
+                }
+        );
+        project.getMessageBus().connect(this).subscribe(
+                ToolWindowManagerListener.TOPIC,
+                new ToolWindowManagerListener() {
+                    @Override
+                    public void stateChanged(@NotNull ToolWindowManager toolWindowManager) {
+                        updateFloatButton(toolWindowManager.getToolWindow(ReaderToolWindowFactory.TOOL_WINDOW_ID));
+                    }
+                }
+        );
         render();
     }
 
@@ -244,7 +266,7 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         applyAppearance(service.appearance(), snapshot);
 
         ToolWindow window = ToolWindowManager.getInstance(project).getToolWindow(ReaderToolWindowFactory.TOOL_WINDOW_ID);
-        floatButton.setText(window != null && window.getType() == ToolWindowType.FLOATING ? "Dock" : "Float");
+        updateFloatButton(window);
 
         if (snapshot.decoyMode()) {
             sessionLabel.setText("$ ./gradlew test --console=plain");
@@ -280,6 +302,10 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         output.setForeground(appearance.followIdeTheme() ? scheme.getDefaultForeground() : color(appearance.foregroundHex(), scheme.getDefaultForeground()));
         output.setBackground(appearance.followIdeTheme() ? scheme.getDefaultBackground() : color(appearance.backgroundHex(), scheme.getDefaultBackground()));
         output.setCaretColor(output.getForeground());
+    }
+
+    private void updateFloatButton(@Nullable ToolWindow window) {
+        floatButton.setText(window != null && window.getType() == ToolWindowType.FLOATING ? "Dock" : "Float");
     }
 
     private static Color color(String hex, Color fallback) {

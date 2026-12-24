@@ -4,9 +4,9 @@ import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorCustomElementRenderer;
 import com.intellij.openapi.editor.Inlay;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
-import com.intellij.openapi.editor.impl.FontInfo;
 import com.intellij.openapi.editor.markup.TextAttributes;
 import com.zzo1.guareader.service.ReaderSnapshot;
+import com.zzo1.guareader.ui.ReaderFontResolver;
 import org.jetbrains.annotations.NotNull;
 
 import java.awt.Font;
@@ -23,9 +23,10 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
     private static final String LABEL_GAP = "  ";
 
     private final Editor editor;
-    private final ReaderSnapshot snapshot;
-    private final CommentStyleResolver.CommentStyle commentStyle;
-    private final List<String> contentLines;
+    private ReaderSnapshot snapshot;
+    private CommentStyleResolver.CommentStyle commentStyle;
+    private List<String> contentLines;
+    private int cachedMeasuredWidth = -1;
 
     InlayReaderRenderer(
             Editor editor,
@@ -33,24 +34,37 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
             ReaderSnapshot snapshot
     ) {
         this.editor = editor;
-        this.snapshot = snapshot;
         this.commentStyle = CommentStyleResolver.resolve(editor, anchorOffset);
-        this.contentLines = snapshot.content().lines().toList();
+        updateSnapshot(snapshot);
+    }
+
+    void updateSnapshot(ReaderSnapshot next) {
+        this.snapshot = next;
+        this.contentLines = next.content().lines().toList();
+        this.cachedMeasuredWidth = -1;
+    }
+
+    void refreshStyle(int anchorOffset) {
+        this.commentStyle = CommentStyleResolver.resolve(editor, anchorOffset);
+        this.cachedMeasuredWidth = -1;
     }
 
     @Override
     public int calcWidthInPixels(@NotNull Inlay inlay) {
-        int measured = Math.max(
-                textWidth(commentLine(headerMetadata())),
-                textWidth(commentLine(navigationLine()))
-        );
-        for (String line : contentLines) {
-            measured = Math.max(measured, textWidth(commentLine(line)));
+        if (cachedMeasuredWidth < 0) {
+            int measured = Math.max(
+                    textWidth(commentLine(headerMetadata())),
+                    textWidth(commentLine(navigationLine()))
+            );
+            for (String line : contentLines) {
+                measured = Math.max(measured, textWidth(commentLine(line)));
+            }
+            cachedMeasuredWidth = measured;
         }
         int visibleWidth = Math.max(120, editor.getScrollingModel().getVisibleArea().width - 20);
         return Math.min(
                 visibleWidth,
-                Math.max(120, commentStyle.indentPixels() + measured)
+                Math.max(120, commentStyle.indentPixels() + cachedMeasuredWidth)
         );
     }
 
@@ -102,29 +116,79 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
     }
 
     private int textWidth(String text) {
+        if (text.isEmpty()) {
+            return 0;
+        }
         int width = 0;
-        for (int offset = 0; offset < text.length(); offset++) {
-            char character = text.charAt(offset);
-            FontInfo font = EditorUtil.fontForChar(character, commentStyle.fontStyle(), editor);
-            width += font.charWidth(character);
+        var component = editor.getContentComponent();
+        Font runFont = null;
+        int runStart = 0;
+        for (int offset = 0; offset < text.length(); ) {
+            int codePoint = text.codePointAt(offset);
+            int charCount = Character.charCount(codePoint);
+            Font font = resolveFont(codePoint);
+            if (runFont == null) {
+                runFont = font;
+                runStart = offset;
+            } else if (!font.equals(runFont)) {
+                width += component.getFontMetrics(runFont).stringWidth(text.substring(runStart, offset));
+                runFont = font;
+                runStart = offset;
+            }
+            offset += charCount;
+        }
+        if (runFont != null && runStart < text.length()) {
+            width += component.getFontMetrics(runFont).stringWidth(text.substring(runStart));
         }
         return width;
     }
 
     private void drawEditorText(Graphics2D canvas, String text, int x, int baseline) {
-        int cursor = x;
-        Font previousFont = null;
-        for (int offset = 0; offset < text.length(); offset++) {
-            char character = text.charAt(offset);
-            FontInfo fontInfo = EditorUtil.fontForChar(character, commentStyle.fontStyle(), editor);
-            Font font = fontInfo.getFont();
-            if (!font.equals(previousFont)) {
-                canvas.setFont(font);
-                previousFont = font;
-            }
-            canvas.drawString(String.valueOf(character), cursor, baseline);
-            cursor += fontInfo.charWidth(character);
+        if (text.isEmpty()) {
+            return;
         }
+        int cursor = x;
+        Font runFont = null;
+        int runStart = 0;
+        for (int offset = 0; offset < text.length(); ) {
+            int codePoint = text.codePointAt(offset);
+            int charCount = Character.charCount(codePoint);
+            Font font = resolveFont(codePoint);
+            if (runFont == null) {
+                runFont = font;
+                runStart = offset;
+            } else if (!font.equals(runFont)) {
+                cursor = drawRun(canvas, runFont, text.substring(runStart, offset), cursor, baseline);
+                runFont = font;
+                runStart = offset;
+            }
+            offset += charCount;
+        }
+        if (runFont != null && runStart < text.length()) {
+            drawRun(canvas, runFont, text.substring(runStart), cursor, baseline);
+        }
+    }
+
+    private static int drawRun(Graphics2D canvas, Font font, String run, int x, int baseline) {
+        canvas.setFont(font);
+        canvas.drawString(run, x, baseline);
+        return x + canvas.getFontMetrics(font).stringWidth(run);
+    }
+
+    private Font resolveFont(int codePoint) {
+        if (codePoint <= 0xFFFF) {
+            return EditorUtil.fontForChar((char) codePoint, commentStyle.fontStyle(), editor).getFont();
+        }
+        Font primary = EditorUtil.fontForChar(' ', commentStyle.fontStyle(), editor).getFont();
+        if (primary.canDisplay(codePoint)) {
+            return primary;
+        }
+        return ReaderFontResolver.resolve(
+                editor.getColorsScheme().getEditorFontName(),
+                commentStyle.fontStyle(),
+                Math.round(editor.getColorsScheme().getEditorFontSize2D()),
+                new String(Character.toChars(codePoint))
+        );
     }
 
     private String navigationLine() {
