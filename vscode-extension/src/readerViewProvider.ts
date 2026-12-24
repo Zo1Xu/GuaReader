@@ -12,7 +12,7 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
 
   constructor(
     private readonly service: ReaderService,
-    private readonly extensionVersion: string = '0.3.0',
+    private readonly extensionVersion: string = '0.4.0',
   ) {
     this.disposables.push(service.onDidChange(() => this.updateAll()));
   }

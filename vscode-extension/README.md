@@ -4,11 +4,11 @@ GuaReader 是从同仓库 IntelliJ IDEA 插件移植而来的 VS Code 电子书�
 
 ## 下载与安装
 
-从 GitHub Release 下载 [`gua-reader-vscode-0.3.0.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.3.0/gua-reader-vscode-0.3.0.vsix)，在 VS Code 扩展视图右上角选择 `... | Install from VSIX...`。Windows、macOS 和 Linux 使用同一个安装包，要求 VS Code 1.96 或更高版本。
+从 GitHub Release 下载 [`gua-reader-vscode-0.4.0.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.4.0/gua-reader-vscode-0.4.0.vsix)，在 VS Code 扩展视图右上角选择 `... | Install from VSIX...`。Windows、macOS 和 Linux 使用同一个安装包，要求 VS Code 1.96 或更高版本。
 
 ## 功能
 
-- 导入 UTF-8、带 BOM 的 UTF-8、GB18030 编码 TXT，以及 EPUB 2/3。
+- 导入 UTF-8、带 BOM 的 UTF-8、GB18030、带 BOM 的 UTF-16 编码 TXT，以及 EPUB 2/3。
 - 按 EPUB OPF manifest/spine 的阅读顺序提取 XHTML 正文。
 - 在底部 `Terminal+` 面板中以 Gradle 构建输出的外观阅读。
 - 可在编辑器区域打开第二个同步阅读视图。
@@ -58,7 +58,7 @@ GuaReader 是从同仓库 IntelliJ IDEA 插件移植而来的 VS Code 电子书�
 
 ## 开发与打包
 
-要求 Node.js 20 或更高版本。
+要求 Node.js 22 或更高版本。
 
 ```powershell
 cd vscode-extension
@@ -70,7 +70,7 @@ npm run package
 安装本地包：
 
 ```powershell
-code --install-extension .\gua-reader-vscode-0.3.0.vsix
+code --install-extension .\gua-reader-vscode-0.4.0.vsix
 ```
 
-阅读状态保存在 VS Code `globalState` 中，仅记录书籍路径、标题、页码和阅读位置（章节序号和字符偏移），不保存正文。0.3.0 会在每个旧工作区首次打开时自动合并原 `workspaceState` 进度。
+阅读状态保存在 VS Code `globalState` 中，仅记录书籍路径、标题、页码和阅读位置（章节序号和字符偏移），不保存正文。从 0.2.x 升级时，会在每个旧工作区首次打开时自动合并原 `workspaceState` 进度；0.3.0 及更早版本保存的页码会在首次打开该书时换算为阅读位置。

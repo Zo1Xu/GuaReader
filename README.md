@@ -2,20 +2,20 @@
 
 GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子书阅读插件。它可以读取 TXT/EPUB，在 `Terminal+` 面板中伪装成构建输出，也可以把正文以注释风格显示在代码附近；两种视图共享分页、书库和阅读进度。
 
-> 已发布版本：`0.3.0`。IDEA 源码开发版为 `0.4.0`，新增番茄小说阅读；下方 Release 下载仍指向已发布版。安装包同时支持 Windows、macOS 和 Linux。
+> 当前版本：`0.4.0`。IDEA 插件新增番茄小说阅读，两端修复阅读位置漂移和 EPUB 缺失正文。安装包同时支持 Windows、macOS 和 Linux。
 
 ## 下载
 
 | 编辑器 | 系统要求 | 安装包 |
 | --- | --- | --- |
-| IntelliJ IDEA | IDEA 2024.3 或更高版本 | [下载 `gua-reader-0.3.0.zip`](https://github.com/596927332/GuaReader/releases/download/v0.3.0/gua-reader-0.3.0.zip) |
-| Visual Studio Code | VS Code 1.96 或更高版本 | [下载 `gua-reader-vscode-0.3.0.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.3.0/gua-reader-vscode-0.3.0.vsix) |
+| IntelliJ IDEA | IDEA 2024.3 或更高版本 | [下载 `gua-reader-0.4.0.zip`](https://github.com/596927332/GuaReader/releases/download/v0.4.0/gua-reader-0.4.0.zip) |
+| Visual Studio Code | VS Code 1.96 或更高版本 | [下载 `gua-reader-vscode-0.4.0.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.4.0/gua-reader-vscode-0.4.0.vsix) |
 
-也可以前往 [`v0.3.0` Release](https://github.com/596927332/GuaReader/releases/tag/v0.3.0) 查看版本说明。
+也可以前往 [`v0.4.0` Release](https://github.com/596927332/GuaReader/releases/tag/v0.4.0) 查看版本说明。
 
 ## 主要功能
 
-- 支持 UTF-8、UTF-8 BOM、GB18030 编码的 TXT，以及 EPUB 2/3。
+- 支持 UTF-8、UTF-8 BOM、GB18030、带 BOM 的 UTF-16 编码的 TXT，以及 EPUB 2/3。
 - 按 EPUB 的实际阅读顺序提取正文。
 - 在底部 `Terminal+` 中以 Gradle 构建输出的外观阅读。
 - 在代码附近以注释风格显示正文，不打断正常编辑。
@@ -23,7 +23,7 @@ GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子�
 - VS Code 开启 Inline 时，如果光标所在行已有注释，会复用该行的注释符号与空格，并读取当前颜色主题的颜色、粗体、斜体和下划线；字体与字号继承当前编辑器。
 - 面板、代码行阅读和编辑器阅读视图共享当前页与进度。
 - 当前页码可编辑，输入目标页后按 Enter 直接跳转；VS Code Inline 状态栏点击页码可打开跳转输入框。
-- 可设置每页行数、每行字数、字体、字号、颜色、粗体和斜体。
+- 可设置每页行数、每行字数、字体、字号、颜色、粗体和斜体；调整分页后各本书仍停在原来的文字处。
 - IDEA 按项目恢复最近书库和进度并主动调度保存；VS Code 使用跨工作区的全局进度并自动迁移旧 `workspaceState`，均不复制电子书正文。
 - Panic 模式可立即隐藏代码行正文，并切换为普通 Gradle 输出。
 
@@ -31,7 +31,7 @@ GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子�
 
 ### 安装
 
-1. 下载 [`gua-reader-0.3.0.zip`](https://github.com/596927332/GuaReader/releases/download/v0.3.0/gua-reader-0.3.0.zip)，不要解压。
+1. 下载 [`gua-reader-0.4.0.zip`](https://github.com/596927332/GuaReader/releases/download/v0.4.0/gua-reader-0.4.0.zip)，不要解压。
 2. 打开 IDEA 的 `Settings/Preferences | Plugins`。
 3. 点击齿轮按钮，选择 `Install Plugin from Disk...`。
 4. 选择下载的 ZIP，确认安装并按提示重启 IDEA。
@@ -43,8 +43,9 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 1. 打开底部 `Terminal+`。
 2. 点击 `Open`，选择 `.txt` 或 `.epub`。
 3. 用 `Prev` / `Next` 翻页，或编辑右下角当前页码并按 Enter 跳转；`Float` 切换停靠或浮动；`Inlay` 在当前光标行下方显示或隐藏正文。
-4. 在 `Settings/Preferences | Tools | GuaReader` 调整外观和分页。
-5. 紧急隐藏时使用 `Panic` 或对应快捷键。
+4. `Library` 可打开最近的本地书籍、按章节目录跳转，或从书库移除记录。书库最多保留 50 本，超出时移除最久未打开的记录，不会删除书籍文件。
+5. 在 `Settings/Preferences | Tools | GuaReader` 调整外观和分页。
+6. 紧急隐藏时使用 `Panic` 或对应快捷键。
 
 ### 番茄小说（IDEA 0.4.0）
 
@@ -60,7 +61,7 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 
 番茄正文中的私有字形使用官网专用字体原生绘制，字号、颜色、粗体/斜体继续跟随阅读设置或代码注释样式。字体外形受官网字形影响；复制这些字形编码不能保证得到普通汉字。TXT/EPUB 不受影响。
 
-从源码构建的 IDEA 包位于 `build/distributions/gua-reader-0.4.0.zip`，使用 “Install Plugin from Disk…” 安装。本次不更新 VS Code 扩展。
+从源码构建的 IDEA 包位于 `build/distributions/gua-reader-0.4.0.zip`，使用 “Install Plugin from Disk…” 安装。番茄小说仅支持 IDEA，VS Code 扩展不包含此功能。
 
 ### IDEA 默认快捷键
 
@@ -85,7 +86,7 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 
 ### 安装
 
-1. 下载 [`gua-reader-vscode-0.3.0.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.3.0/gua-reader-vscode-0.3.0.vsix)。
+1. 下载 [`gua-reader-vscode-0.4.0.vsix`](https://github.com/596927332/GuaReader/releases/download/v0.4.0/gua-reader-vscode-0.4.0.vsix)。
 2. 打开 VS Code 的 Extensions（扩展）视图。
 3. 点击扩展视图右上角 `...`，选择 `Install from VSIX...`。
 4. 选择下载的 VSIX，安装完成后按提示重新加载窗口。
@@ -93,7 +94,7 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 也可以在终端安装：
 
 ```bash
-code --install-extension gua-reader-vscode-0.3.0.vsix
+code --install-extension gua-reader-vscode-0.4.0.vsix
 ```
 
 ### 使用
@@ -170,7 +171,7 @@ IDEA 插件要求 JDK 21：
 .\gradlew.bat buildPlugin
 ```
 
-VS Code 扩展要求 Node.js 20 或更高版本：
+VS Code 扩展要求 Node.js 22 或更高版本：
 
 ```powershell
 cd vscode-extension
