@@ -54,3 +54,29 @@ test('whitespace is normalized without losing words', () => {
     content.replace(/\s/g, ''),
   );
 });
+
+test('paginates large single chapter in linear time without losing characters', () => {
+  const chunk = '天地玄黄🌙宇宙洪荒  hello\tworld\n\n日月盈昃辰宿列张\u3000寒来暑往秋收冬藏。';
+  const content = chunk.repeat(20_000);
+  const book: Book = {
+    id: 'large-chapter',
+    title: '大章性能',
+    sourcePath: 'large-chapter.txt',
+    chapters: [{ title: '正文', content }],
+  };
+
+  const startedAt = performance.now();
+  const pages = paginate(book, {
+    minimumCharactersPerLine: 28,
+    maximumCharactersPerLine: 42,
+    linesPerPage: 3,
+  });
+  const elapsedMs = performance.now() - startedAt;
+
+  assert.ok(pages.length > 5_000);
+  assert.ok(elapsedMs < 5_000, `Paginating ~800k chars took ${elapsedMs.toFixed(1)}ms`);
+  assert.equal(
+    pages.map((page) => page.content).join('').replace(/\s/gu, ''),
+    content.replace(/\s/gu, ''),
+  );
+});

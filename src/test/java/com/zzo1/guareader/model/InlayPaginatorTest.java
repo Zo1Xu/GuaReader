@@ -4,6 +4,7 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.stream.Collectors;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertTrue;
@@ -57,7 +58,30 @@ class InlayPaginatorTest {
         assertEquals(removeWhitespace(content), removeWhitespace(reconstructed));
     }
 
+    @Test
+    void paginatesLargeSingleChapterInLinearTimeAndPreservesSurrogatePairs() {
+        String chunk = "天地玄黄🌙宇宙洪荒  hello\tworld\n\n日月盈昃辰宿列张\u3000寒来暑往秋收冬藏。";
+        String content = chunk.repeat(20_000);
+        Book book = new Book(
+                "large-chapter",
+                "大章性能",
+                Path.of("large-chapter.txt"),
+                List.of(new Chapter("正文", content))
+        );
+
+        long startNanos = System.nanoTime();
+        List<BookPage> pages = InlayPaginator.paginate(book, 28, 42, 3);
+        long elapsedMillis = (System.nanoTime() - startNanos) / 1_000_000L;
+
+        assertTrue(pages.size() > 5_000);
+        assertTrue(elapsedMillis < 5_000, "Paginating ~800k chars took " + elapsedMillis + "ms");
+        assertEquals(
+                removeWhitespace(content),
+                removeWhitespace(pages.stream().map(BookPage::content).collect(Collectors.joining()))
+        );
+    }
+
     private static String removeWhitespace(String value) {
-        return value.replaceAll("\\s+", "");
+        return value.replaceAll("[\\s\\u3000]+", "");
     }
 }

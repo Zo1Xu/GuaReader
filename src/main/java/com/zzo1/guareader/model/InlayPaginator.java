@@ -34,7 +34,7 @@ public final class InlayPaginator {
                             ? safeMinimum
                             : random.nextInt(safeMinimum, safeMaximum + 1);
                     int end = chooseEnd(content, cursor, safeMinimum, safeMaximum, desired);
-                    String line = normalize(content.substring(cursor, end));
+                    String line = normalize(content, cursor, end);
                     pageEnd = end;
                     cursor = skipWhitespace(content, end);
                     if (!line.isEmpty()) {
@@ -69,37 +69,78 @@ public final class InlayPaginator {
             int maximum,
             int desired
     ) {
-        int remaining = text.codePointCount(start, text.length());
-        if (remaining <= desired) {
-            return text.length();
-        }
-        int minimumEnd = text.offsetByCodePoints(start, Math.min(minimum, remaining));
-        int desiredEnd = text.offsetByCodePoints(start, desired);
-        int maximumEnd = text.offsetByCodePoints(start, Math.min(maximum, remaining));
+        int length = text.length();
+        int minimumEnd = length;
+        int desiredEnd = length;
+        int offset = start;
+        int count = 0;
 
-        for (int offset = desiredEnd; offset >= minimumEnd; offset--) {
-            if (offset < text.length()
-                    && Character.isWhitespace(text.charAt(offset))
-                    && visibleLength(text, start, offset) >= minimum) {
-                return offset;
+        while (offset < length && count < maximum) {
+            if (count == minimum) {
+                minimumEnd = offset;
+            }
+            if (count == desired) {
+                desiredEnd = offset;
+            }
+            offset += Character.charCount(text.codePointAt(offset));
+            count++;
+        }
+        if (count == minimum) {
+            minimumEnd = offset;
+        }
+        if (count == desired) {
+            desiredEnd = offset;
+        }
+        int maximumEnd = offset;
+
+        if (offset == length && count <= desired) {
+            return length;
+        }
+
+        for (int candidate = desiredEnd; candidate >= minimumEnd; candidate--) {
+            if (candidate < length && Character.isWhitespace(text.charAt(candidate))) {
+                if (visibleLength(text, start, candidate) >= minimum) {
+                    return candidate;
+                }
+                break;
             }
         }
-        for (int offset = desiredEnd; offset < maximumEnd; offset++) {
-            if (Character.isWhitespace(text.charAt(offset))) {
-                return offset;
+        for (int candidate = desiredEnd; candidate < maximumEnd; candidate++) {
+            if (Character.isWhitespace(text.charAt(candidate))) {
+                return candidate;
             }
         }
         return desiredEnd;
     }
 
     private static int visibleLength(String text, int start, int end) {
-        String candidate = normalize(text.substring(start, end));
-        return candidate.codePointCount(0, candidate.length());
+        int left = trimLeadingWhitespace(text, start, end);
+        int right = trimTrailingWhitespace(text, left, end);
+        int count = 0;
+        boolean inAsciiWhitespace = false;
+        for (int offset = left; offset < right; ) {
+            int codePoint = text.codePointAt(offset);
+            if (isAsciiWhitespace(codePoint)) {
+                if (!inAsciiWhitespace) {
+                    count++;
+                    inAsciiWhitespace = true;
+                }
+            } else {
+                inAsciiWhitespace = false;
+                count++;
+            }
+            offset += Character.charCount(codePoint);
+        }
+        return count;
     }
 
     private static int skipWhitespace(String text, int start) {
+        return trimLeadingWhitespace(text, start, text.length());
+    }
+
+    private static int trimLeadingWhitespace(String text, int start, int end) {
         int offset = start;
-        while (offset < text.length()) {
+        while (offset < end) {
             int codePoint = text.codePointAt(offset);
             if (!Character.isWhitespace(codePoint)) {
                 break;
@@ -109,7 +150,60 @@ public final class InlayPaginator {
         return offset;
     }
 
-    private static String normalize(String text) {
-        return text.replaceAll("\\s+", " ").strip();
+    private static int trimTrailingWhitespace(String text, int start, int end) {
+        int offset = end;
+        while (offset > start) {
+            int codePoint = text.codePointBefore(offset);
+            if (!Character.isWhitespace(codePoint)) {
+                break;
+            }
+            offset -= Character.charCount(codePoint);
+        }
+        return offset;
+    }
+
+    private static String normalize(String text, int start, int end) {
+        int left = trimLeadingWhitespace(text, start, end);
+        int right = trimTrailingWhitespace(text, left, end);
+        if (left >= right) {
+            return "";
+        }
+        StringBuilder normalized = null;
+        boolean inAsciiWhitespace = false;
+        for (int offset = left; offset < right; offset++) {
+            char ch = text.charAt(offset);
+            if (isAsciiWhitespace(ch)) {
+                if (!inAsciiWhitespace) {
+                    if (ch != ' ') {
+                        if (normalized == null) {
+                            normalized = new StringBuilder(right - left);
+                            normalized.append(text, left, offset);
+                        }
+                        normalized.append(' ');
+                    } else if (normalized != null) {
+                        normalized.append(' ');
+                    }
+                    inAsciiWhitespace = true;
+                } else if (normalized == null) {
+                    normalized = new StringBuilder(right - left);
+                    normalized.append(text, left, offset);
+                }
+            } else {
+                inAsciiWhitespace = false;
+                if (normalized != null) {
+                    normalized.append(ch);
+                }
+            }
+        }
+        return normalized == null ? text.substring(left, right) : normalized.toString();
+    }
+
+    private static boolean isAsciiWhitespace(int codePoint) {
+        return codePoint == ' '
+                || codePoint == '\t'
+                || codePoint == '\n'
+                || codePoint == '\r'
+                || codePoint == '\f'
+                || codePoint == '\u000B';
     }
 }

@@ -21,7 +21,7 @@ export function paginate(book: Book, options: PaginationOptions): readonly BookP
           ? minimum
           : minimum + Math.floor(random() * (maximum - minimum + 1));
         const end = chooseEnd(chapter.content, cursor, minimum, maximum, desired);
-        const line = normalize(chapter.content.slice(cursor, end));
+        const line = normalizeSlice(chapter.content, cursor, end);
         pageEnd = end;
         cursor = skipWhitespace(chapter.content, end);
         if (line.length > 0) {
@@ -76,58 +76,152 @@ export function matchingPageIndex(candidates: readonly BookPage[], target: BookP
 }
 
 function chooseEnd(text: string, start: number, minimum: number, maximum: number, desired: number): number {
-  const remaining = codePointLength(text.slice(start));
-  if (remaining <= desired) {
-    return text.length;
+  const length = text.length;
+  let minimumEnd = length;
+  let desiredEnd = length;
+  let offset = start;
+  let count = 0;
+
+  while (offset < length && count < maximum) {
+    if (count === minimum) {
+      minimumEnd = offset;
+    }
+    if (count === desired) {
+      desiredEnd = offset;
+    }
+    const codePoint = text.codePointAt(offset);
+    offset += codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
+    count += 1;
+  }
+  if (count === minimum) {
+    minimumEnd = offset;
+  }
+  if (count === desired) {
+    desiredEnd = offset;
+  }
+  const maximumEnd = offset;
+
+  if (offset === length && count <= desired) {
+    return length;
   }
 
-  const minimumEnd = offsetByCodePoints(text, start, Math.min(minimum, remaining));
-  const desiredEnd = offsetByCodePoints(text, start, desired);
-  const maximumEnd = offsetByCodePoints(text, start, Math.min(maximum, remaining));
-
-  for (let offset = desiredEnd; offset >= minimumEnd; offset -= 1) {
-    if (offset < text.length && isWhitespaceAt(text, offset)
-      && codePointLength(normalize(text.slice(start, offset))) >= minimum) {
-      return offset;
+  for (let candidate = desiredEnd; candidate >= minimumEnd; candidate -= 1) {
+    if (candidate < length && isWhitespaceCode(text.charCodeAt(candidate))) {
+      if (visibleCodePointLength(text, start, candidate) >= minimum) {
+        return candidate;
+      }
+      break;
     }
   }
-  for (let offset = desiredEnd; offset < maximumEnd; offset += 1) {
-    if (isWhitespaceAt(text, offset)) {
-      return offset;
+  for (let candidate = desiredEnd; candidate < maximumEnd; candidate += 1) {
+    if (isWhitespaceCode(text.charCodeAt(candidate))) {
+      return candidate;
     }
   }
   return desiredEnd;
 }
 
-function offsetByCodePoints(text: string, start: number, count: number): number {
-  let offset = start;
-  for (let consumed = 0; consumed < count && offset < text.length; consumed += 1) {
-    const codePoint = text.codePointAt(offset);
-    offset += codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
-  }
-  return offset;
-}
-
 function skipWhitespace(text: string, start: number): number {
   let offset = start;
-  while (offset < text.length && isWhitespaceAt(text, offset)) {
-    const codePoint = text.codePointAt(offset);
-    offset += codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
+  while (offset < text.length && isWhitespaceCode(text.charCodeAt(offset))) {
+    offset += 1;
   }
   return offset;
 }
 
-function isWhitespaceAt(text: string, offset: number): boolean {
-  const codePoint = text.codePointAt(offset);
-  return codePoint !== undefined && /^\s$/u.test(String.fromCodePoint(codePoint));
+function visibleCodePointLength(text: string, start: number, end: number): number {
+  let left = start;
+  while (left < end && isWhitespaceCode(text.charCodeAt(left))) {
+    left += 1;
+  }
+  let right = end;
+  while (right > left && isWhitespaceCode(text.charCodeAt(right - 1))) {
+    right -= 1;
+  }
+  let count = 0;
+  let inWhitespace = false;
+  for (let offset = left; offset < right; ) {
+    const code = text.charCodeAt(offset);
+    if (isWhitespaceCode(code)) {
+      if (!inWhitespace) {
+        count += 1;
+        inWhitespace = true;
+      }
+      offset += 1;
+    } else {
+      inWhitespace = false;
+      count += 1;
+      const codePoint = text.codePointAt(offset);
+      offset += codePoint !== undefined && codePoint > 0xffff ? 2 : 1;
+    }
+  }
+  return count;
 }
 
-function normalize(value: string): string {
-  return value.replace(/\s+/gu, ' ').trim();
+function normalizeSlice(text: string, start: number, end: number): string {
+  let left = start;
+  while (left < end && isWhitespaceCode(text.charCodeAt(left))) {
+    left += 1;
+  }
+  let right = end;
+  while (right > left && isWhitespaceCode(text.charCodeAt(right - 1))) {
+    right -= 1;
+  }
+  if (left >= right) {
+    return '';
+  }
+  let parts: string[] | undefined;
+  let segmentStart = left;
+  let inWhitespace = false;
+  for (let offset = left; offset < right; offset += 1) {
+    const code = text.charCodeAt(offset);
+    if (isWhitespaceCode(code)) {
+      if (!inWhitespace) {
+        if (code !== 0x20) {
+          if (!parts) {
+            parts = [];
+          }
+          parts.push(text.slice(segmentStart, offset), ' ');
+          segmentStart = offset + 1;
+        }
+        inWhitespace = true;
+      } else {
+        if (!parts) {
+          parts = [text.slice(segmentStart, offset)];
+        } else if (segmentStart < offset) {
+          parts.push(text.slice(segmentStart, offset));
+        }
+        segmentStart = offset + 1;
+      }
+    } else {
+      inWhitespace = false;
+    }
+  }
+  if (!parts) {
+    return text.slice(left, right);
+  }
+  if (segmentStart < right) {
+    parts.push(text.slice(segmentStart, right));
+  }
+  return parts.join('');
 }
 
-function codePointLength(value: string): number {
-  return Array.from(value).length;
+function isWhitespaceCode(code: number): boolean {
+  if (code === 0x20 || (code >= 0x09 && code <= 0x0d)) {
+    return true;
+  }
+  if (code < 0xa0) {
+    return false;
+  }
+  return code === 0xa0
+    || code === 0x1680
+    || (code >= 0x2000 && code <= 0x200a)
+    || code === 0x2028
+    || code === 0x2029
+    || code === 0x202f
+    || code === 0x205f
+    || code === 0x3000
+    || code === 0xfeff;
 }
 
 function seededRandom(seed: string): () => number {
