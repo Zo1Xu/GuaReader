@@ -239,6 +239,9 @@ function resolveRelativeZipPath(packagePath: string, href: string): string {
 
 function extractHtml(html: string): { title: string; text: string } {
   let content = html.replace(/<!--[\s\S]*?-->/g, '');
+  // XHTML elements may close themselves. Resolve those first, or they would pair with a later end tag below.
+  content = content.replace(/<(?:head|script|style|noscript|svg|rt|rp)\b[^>]*\/>/gi, '');
+  content = content.replace(/<(h[1-3])\b[^>]*\/>/gi, '<$1></$1>');
   content = content.replace(/<(head|script|style|noscript|svg|rt|rp)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
   const headingPattern = /<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]\s*>/i;
   const heading = headingPattern.exec(content);

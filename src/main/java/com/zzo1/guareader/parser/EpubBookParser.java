@@ -7,6 +7,9 @@ import org.jsoup.nodes.Document;
 import org.jsoup.nodes.Element;
 import org.jsoup.nodes.Node;
 import org.jsoup.nodes.TextNode;
+import org.jsoup.parser.Parser;
+import org.jsoup.parser.Tag;
+import org.jsoup.parser.TagSet;
 import org.jsoup.select.NodeTraversor;
 import org.jsoup.select.NodeVisitor;
 
@@ -212,7 +215,10 @@ public final class EpubBookParser implements BookParser {
     }
 
     static HtmlText extractHtml(String rawHtml) {
-        Document document = Jsoup.parse(rawHtml);
+        // Chapters are XHTML, where any element may close itself. Plain HTML rules would leave <script/> or <h1/>
+        // open and swallow the text that follows.
+        TagSet xhtmlTags = TagSet.Html().onNewTag(tag -> tag.set(Tag.SelfClose));
+        Document document = Jsoup.parse(rawHtml, "", Parser.htmlParser().tagSet(xhtmlTags));
         Element body = document.body();
         body.select("script, style, noscript, svg, rt, rp").remove();
 

@@ -101,6 +101,39 @@ test('EPUB parser strips head title, preserves inline Chinese text, and decodes 
   assert.match(book.chapters[0].content, /“Hello” world/);
 });
 
+test('EPUB parser keeps chapters whose XHTML uses self-closing tags', () => {
+  const epub = storedZip(new Map([
+    ['content.opf', `<package>
+      <manifest>
+        <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+        <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+      </manifest>
+      <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+    </package>`],
+    ['c1.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml">
+      <head><title/><script src="reader.js"/><style type="text/css"/></head>
+      <body><h1>第一章</h1><p>第一段文字。</p></body>
+    </html>`],
+    ['c2.xhtml', `<html xmlns="http://www.w3.org/1999/xhtml">
+      <head><title>第二章</title></head>
+      <body>
+        <h1 class="ornament"/><p>开头。</p><script src="a.js"/><p>脚本后。</p><noscript/>
+        <p>注音<ruby>字<rp/><rt/></ruby>之后。</p><svg/><h2>小节</h2><p>结尾。</p>
+        <script>var tag = '<script/>';</script>
+      </body>
+    </html>`],
+  ]));
+
+  const book = parseEpub('C:/books/self-closing.epub', epub);
+
+  assert.equal(book.chapters.length, 2);
+  assert.deepEqual(book.chapters[0], { title: '第一章', content: '第一段文字。' });
+  assert.equal(
+    book.chapters[1].content.replace(/\s*\n\s*/g, '\n'),
+    '开头。\n脚本后。\n注音字之后。\n小节\n结尾。',
+  );
+});
+
 test('EPUB paths cannot escape the archive root', () => {
   assert.throws(() => normalizeZipPath('../../outside.xhtml'), /路径越界/);
 });
