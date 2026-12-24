@@ -5,8 +5,12 @@ import com.zzo1.guareader.model.BookPage;
 import com.zzo1.guareader.model.Chapter;
 import com.zzo1.guareader.model.InlayPaginator;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.api.io.TempDir;
 
+import java.nio.file.Files;
 import java.nio.file.Path;
+import java.util.ArrayDeque;
+import java.util.Deque;
 import java.util.List;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.ExecutorService;
@@ -191,6 +195,58 @@ class ReaderProjectServiceTest {
         }
         assertEquals(50, service.library().size());
         assertEquals("书54", service.snapshot().bookTitle());
+    }
+
+    @Test
+    void reportsMissingSourceOnceAndRetriesOnlyWhenReopened(@TempDir Path directory) throws Exception {
+        Path source = directory.resolve("moved.txt");
+        ReaderProjectService.BookEntry entry = new ReaderProjectService.BookEntry();
+        entry.id = "moved";
+        entry.title = "被移走的书";
+        entry.sourcePath = source.toString();
+        ReaderProjectService.ReaderState loaded = new ReaderProjectService.ReaderState();
+        loaded.activeBookId = entry.id;
+        loaded.books.add(entry);
+
+        Deque<Runnable> pendingLoads = new ArrayDeque<>();
+        ReaderProjectService service = new ReaderProjectService(null, pendingLoads::add);
+        service.loadState(loaded);
+        // Every view reacts to a change by taking a new snapshot.
+        service.addListener(service::snapshot);
+
+        service.snapshot();
+        assertEquals(1, pendingLoads.size());
+        pendingLoads.remove().run();
+
+        assertTrue(pendingLoads.isEmpty(), "A failed load must not be restarted by rendering its error");
+        assertTrue(service.snapshot().errorMessage().startsWith("源文件不可用"), service.snapshot().errorMessage());
+        assertTrue(pendingLoads.isEmpty());
+
+        Files.writeString(source, "找回来的正文");
+        assertTrue(service.activateById(entry.id));
+        assertEquals(1, pendingLoads.size());
+        pendingLoads.remove().run();
+        assertEquals("找回来的正文", service.snapshot().content());
+        assertTrue(pendingLoads.isEmpty());
+    }
+
+    @Test
+    void reportsMalformedSourcePathInsteadOfThrowingWhileRendering() {
+        ReaderProjectService.BookEntry entry = new ReaderProjectService.BookEntry();
+        entry.id = "malformed";
+        entry.sourcePath = "bad\0path.txt";
+        ReaderProjectService.ReaderState loaded = new ReaderProjectService.ReaderState();
+        loaded.activeBookId = entry.id;
+        loaded.books.add(entry);
+
+        Deque<Runnable> pendingLoads = new ArrayDeque<>();
+        ReaderProjectService service = new ReaderProjectService(null, pendingLoads::add);
+        service.loadState(loaded);
+
+        service.snapshot();
+        pendingLoads.remove().run();
+        assertTrue(service.snapshot().errorMessage().startsWith("源文件不可用"));
+        assertTrue(pendingLoads.isEmpty());
     }
 
     private static Book sampleBook() {

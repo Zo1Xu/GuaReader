@@ -30,6 +30,7 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.Executor;
 import java.util.concurrent.ScheduledFuture;
 import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
@@ -41,6 +42,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     private static final int MAX_LIBRARY_ITEMS = 50;
 
     private final Project project;
+    private final @Nullable Executor localLoadExecutor;
     private final BookParserRegistry parserRegistry = new BookParserRegistry();
     private final CopyOnWriteArrayList<ReaderListener> listeners = new CopyOnWriteArrayList<>();
     private final AtomicLong stateModificationCount = new AtomicLong();
@@ -55,13 +57,20 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     private long contentRevision;
     private boolean onlineRestoreRequested;
     private String localLoadInFlightId;
+    private String localLoadFailedId;
     private ScheduledFuture<?> pendingSave;
     private volatile boolean disposed;
     public static final int RESTORE_PAGE = -2;
     public static final int LAST_PAGE = -1;
 
     public ReaderProjectService(Project project) {
+        this(project, null);
+    }
+
+    /** An explicit executor makes local books load asynchronously without a running IDE application. */
+    ReaderProjectService(Project project, @Nullable Executor localLoadExecutor) {
         this.project = project;
+        this.localLoadExecutor = localLoadExecutor;
     }
 
     public static ReaderProjectService getInstance(Project project) {
@@ -119,6 +128,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             onlineChapter = null;
             onlineRestoreRequested = false;
             localLoadInFlightId = null;
+            localLoadFailedId = null;
             contentRevision++;
             activeBook = null;
             pages = List.of();
@@ -559,6 +569,11 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             }
             return null;
         }
+        if (entry.id.equals(localLoadFailedId)) {
+            // Rendering takes a snapshot, so retrying here would turn one failure into an endless loop.
+            // Reopening the book from the library starts a new attempt.
+            return null;
+        }
         if (shouldLoadLocalAsync()) {
             if (entry.id.equals(localLoadInFlightId)) {
                 return null;
@@ -571,6 +586,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             loadError = null;
             markStateChangedLocked(false);
         } catch (Exception exception) {
+            localLoadFailedId = entry.id;
             loadError = "源文件不可用：" + exception.getMessage();
         }
         return null;
@@ -578,12 +594,13 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     private LocalLoadTask prepareLocalLoadLocked(BookEntry entry) {
         localLoadInFlightId = entry.id;
+        localLoadFailedId = null;
         String title = Objects.requireNonNullElse(entry.title, "未命名");
         loadError = "正在加载《" + title + "》…";
         return new LocalLoadTask(
                 entry.id,
                 title,
-                Path.of(entry.sourcePath),
+                entry.sourcePath,
                 contentRevision,
                 state.inlayMinCharsPerLine,
                 state.inlayMaxCharsPerLine,
@@ -622,9 +639,10 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         if (disposed || (project != null && project.isDisposed())) {
             return;
         }
-        AppExecutorUtil.getAppExecutorService().execute(() -> {
+        Executor executor = localLoadExecutor != null ? localLoadExecutor : AppExecutorUtil.getAppExecutorService();
+        executor.execute(() -> {
             try {
-                Book parsed = parserRegistry.parse(task.sourcePath());
+                Book parsed = parserRegistry.parse(Path.of(task.sourcePath()));
                 List<BookPage> prePaginated = InlayPaginator.paginate(
                         parsed,
                         task.minChars(),
@@ -666,6 +684,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                             && (project == null || !project.isDisposed())
                             && contentRevision == task.revision()
                             && task.entryId().equals(state.activeBookId)) {
+                        localLoadFailedId = task.entryId();
                         loadError = "源文件不可用：" + exception.getMessage();
                         updated = true;
                     }
@@ -678,6 +697,9 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     }
 
     private boolean shouldLoadLocalAsync() {
+        if (localLoadExecutor != null) {
+            return true;
+        }
         if (project == null) {
             return false;
         }
@@ -834,7 +856,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     private record LocalLoadTask(
             String entryId,
             String title,
-            Path sourcePath,
+            String sourcePath,
             long revision,
             int minChars,
             int maxChars,
