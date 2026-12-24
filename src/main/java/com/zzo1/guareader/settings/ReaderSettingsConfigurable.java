@@ -3,6 +3,7 @@ package com.zzo1.guareader.settings;
 import com.intellij.openapi.options.ConfigurationException;
 import com.intellij.openapi.options.SearchableConfigurable;
 import com.intellij.openapi.project.Project;
+import com.intellij.ui.ColorPanel;
 import com.intellij.ui.components.JBCheckBox;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBTextField;
@@ -18,10 +19,15 @@ import javax.swing.JComponent;
 import javax.swing.JPanel;
 import javax.swing.JSpinner;
 import javax.swing.SpinnerNumberModel;
+import javax.swing.event.DocumentEvent;
+import javax.swing.event.DocumentListener;
+import java.awt.BorderLayout;
+import java.awt.Color;
+import java.awt.GraphicsEnvironment;
 import java.awt.GridBagConstraints;
 import java.awt.GridBagLayout;
-import java.awt.GraphicsEnvironment;
 import java.awt.Insets;
+import java.util.Locale;
 import java.util.Objects;
 
 public final class ReaderSettingsConfigurable implements SearchableConfigurable {
@@ -36,8 +42,11 @@ public final class ReaderSettingsConfigurable implements SearchableConfigurable 
     private JSpinner inlayMaxChars;
     private JBTextField foreground;
     private JBTextField background;
+    private ColorPanel foregroundPicker;
+    private ColorPanel backgroundPicker;
     private JBCheckBox bold;
     private JBCheckBox italic;
+    private boolean syncingColor;
 
     public ReaderSettingsConfigurable(Project project) {
         service = ReaderProjectService.getInstance(project);
@@ -66,6 +75,8 @@ public final class ReaderSettingsConfigurable implements SearchableConfigurable 
         inlayMaxChars = new JSpinner(new SpinnerNumberModel(42, 8, 120, 1));
         foreground = new JBTextField();
         background = new JBTextField();
+        foregroundPicker = createColorPicker(foreground);
+        backgroundPicker = createColorPicker(background);
         bold = new JBCheckBox("Bold");
         italic = new JBCheckBox("Italic");
 
@@ -78,8 +89,8 @@ public final class ReaderSettingsConfigurable implements SearchableConfigurable 
         addRow(panel, "Maximum characters per line", inlayMaxChars, row++);
         addFullRow(panel, new JBLabel("Terminal+ and code-line comments share the same page and pagination settings."), row++);
         addFullRow(panel, new JBLabel("Inlay text always follows the comment style at the caret line."), row++);
-        addRow(panel, "Text color", foreground, row++);
-        addRow(panel, "Background color", background, row++);
+        addRow(panel, "Text color", colorRow(foregroundPicker, foreground), row++);
+        addRow(panel, "Background color", colorRow(backgroundPicker, background), row++);
         addFullRow(panel, bold, row++);
         addFullRow(panel, italic, row++);
 
@@ -147,6 +158,8 @@ public final class ReaderSettingsConfigurable implements SearchableConfigurable 
         inlayMaxChars.setValue(current.inlayMaxCharsPerLine());
         foreground.setText(current.foregroundHex());
         background.setText(current.backgroundHex());
+        syncPickerFromField(foreground, foregroundPicker);
+        syncPickerFromField(background, backgroundPicker);
         bold.setSelected(current.bold());
         italic.setSelected(current.italic());
         updateCustomColorEnabled();
@@ -163,6 +176,8 @@ public final class ReaderSettingsConfigurable implements SearchableConfigurable 
         inlayMaxChars = null;
         foreground = null;
         background = null;
+        foregroundPicker = null;
+        backgroundPicker = null;
         bold = null;
         italic = null;
     }
@@ -173,6 +188,70 @@ public final class ReaderSettingsConfigurable implements SearchableConfigurable 
         fontSize.setEnabled(enabled);
         foreground.setEnabled(enabled);
         background.setEnabled(enabled);
+        foregroundPicker.setEnabled(enabled);
+        backgroundPicker.setEnabled(enabled);
+    }
+
+    private ColorPanel createColorPicker(JBTextField field) {
+        ColorPanel picker = new ColorPanel();
+        picker.setSupportTransparency(false);
+        picker.addActionListener(event -> {
+            if (syncingColor) {
+                return;
+            }
+            Color selected = picker.getSelectedColor();
+            if (selected != null) {
+                syncingColor = true;
+                try {
+                    field.setText(String.format(Locale.ROOT, "#%02X%02X%02X",
+                            selected.getRed(), selected.getGreen(), selected.getBlue()));
+                } finally {
+                    syncingColor = false;
+                }
+            }
+        });
+        field.getDocument().addDocumentListener(new DocumentListener() {
+            @Override
+            public void insertUpdate(DocumentEvent e) {
+                syncPickerFromField(field, picker);
+            }
+
+            @Override
+            public void removeUpdate(DocumentEvent e) {
+                syncPickerFromField(field, picker);
+            }
+
+            @Override
+            public void changedUpdate(DocumentEvent e) {
+                syncPickerFromField(field, picker);
+            }
+        });
+        return picker;
+    }
+
+    private void syncPickerFromField(JBTextField field, ColorPanel picker) {
+        if (syncingColor || field == null || picker == null) {
+            return;
+        }
+        String text = field.getText().strip();
+        if (!text.matches("#?[0-9a-fA-F]{6}")) {
+            return;
+        }
+        String hex = text.startsWith("#") ? text : "#" + text;
+        syncingColor = true;
+        try {
+            picker.setSelectedColor(Color.decode(hex));
+        } catch (NumberFormatException ignored) {
+        } finally {
+            syncingColor = false;
+        }
+    }
+
+    private static JPanel colorRow(ColorPanel picker, JBTextField field) {
+        JPanel container = new JPanel(new BorderLayout(6, 0));
+        container.add(picker, BorderLayout.WEST);
+        container.add(field, BorderLayout.CENTER);
+        return container;
     }
 
     private static void requireColor(String value, String field) throws ConfigurationException {
