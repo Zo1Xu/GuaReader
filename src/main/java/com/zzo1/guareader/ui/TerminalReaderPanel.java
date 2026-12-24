@@ -18,7 +18,6 @@ import com.intellij.ui.JBColor;
 import com.intellij.ui.components.JBLabel;
 import com.intellij.ui.components.JBPanel;
 import com.intellij.ui.components.JBScrollPane;
-import com.intellij.ui.components.JBTextArea;
 import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.JBUI;
 import com.zzo1.guareader.service.ChapterAnchor;
@@ -74,7 +73,8 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
 
     private final Project project;
     private final ReaderProjectService service;
-    private final JBTextArea output = new JBTextArea();
+    private final ReaderTextPane output = new ReaderTextPane();
+    private final JBLabel onlineNotice = new JBLabel();
     private final JBLabel sessionLabel = new JBLabel();
     private final JBLabel statusLabel = new JBLabel();
     private final JBLabel progressLabel = new JBLabel();
@@ -149,21 +149,24 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         settings.addActionListener(event -> ShowSettingsUtil.getInstance()
                 .showSettingsDialog(project, ReaderSettingsConfigurable.class));
 
+        JButton fanqie = compactButton("番茄", "打开番茄小说、目录和最近阅读");
+        fanqie.addActionListener(event -> FanqieReaderSupport.showMenu(project, fanqie));
         controls.add(open);
         controls.add(library);
+        controls.add(fanqie);
         controls.add(previous);
         controls.add(next);
         controls.add(inlay);
         controls.add(floatButton);
         controls.add(settings);
         header.add(controls, BorderLayout.EAST);
+        onlineNotice.setCopyable(true);
+        header.add(onlineNotice, BorderLayout.SOUTH);
         return header;
     }
 
     private JBScrollPane createOutput() {
         output.setEditable(false);
-        output.setLineWrap(true);
-        output.setWrapStyleWord(true);
         output.setMargin(JBUI.insets(12));
         output.setBorder(BorderFactory.createEmptyBorder());
         output.getAccessibleContext().setAccessibleName("E-book page");
@@ -285,7 +288,7 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         } else if (!snapshot.hasBook()) {
             sessionLabel.setText("$ gua-reader --open <book.txt|book.epub>");
             String error = snapshot.errorMessage() == null ? "" : "\n\n[ERROR] " + snapshot.errorMessage();
-            output.setText("GuaReader 0.3.0\n\n" + snapshot.content() + error + "\n\n$ _");
+            output.setText("GuaReader\n\n" + snapshot.content() + error + "\n\n$ _");
             statusLabel.setText("no active book");
             statusCardLayout.show(statusCards, STATUS_MESSAGE_CARD);
         } else {
@@ -298,6 +301,9 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
             pageCountLabel.setText(" / " + snapshot.pageCount());
             statusCardLayout.show(statusCards, STATUS_PAGE_CARD);
         }
+        output.applyChapterFont(snapshot.decoyMode() ? null : snapshot.contentFont());
+        onlineNotice.setText(snapshot.decoyMode() ? "" : java.util.Objects.requireNonNullElse(snapshot.errorMessage(), ""));
+        onlineNotice.setVisible(!onlineNotice.getText().isBlank());
         output.setCaretPosition(0);
     }
 
@@ -307,7 +313,8 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         int size = appearance.followIdeTheme() ? scheme.getEditorFontSize() : appearance.fontSize();
         int style = (appearance.bold() ? Font.BOLD : Font.PLAIN) | (appearance.italic() ? Font.ITALIC : Font.PLAIN);
         String sample = snapshot.bookTitle() + '\n' + snapshot.chapterTitle() + '\n' + snapshot.content();
-        output.setFont(ReaderFontResolver.resolve(family, style, size, sample));
+        output.setFont(ReaderFontResolver.resolve(family, style, size,
+                com.zzo1.guareader.fanqie.FanqieFont.withoutPrivateGlyphs(sample)));
         output.setForeground(appearance.followIdeTheme() ? scheme.getDefaultForeground() : color(appearance.foregroundHex(), scheme.getDefaultForeground()));
         output.setBackground(appearance.followIdeTheme() ? scheme.getDefaultBackground() : color(appearance.backgroundHex(), scheme.getDefaultBackground()));
         output.setCaretColor(output.getForeground());
@@ -322,7 +329,9 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
 
         JMenuItem recentLocal = new JMenuItem("最近本地书籍…");
         recentLocal.addActionListener(event -> {
-            java.util.List<LibraryItem> localBooks = service.library();
+            java.util.List<LibraryItem> localBooks = service.library().stream()
+                    .filter(item -> !item.id().startsWith("fanqie:"))
+                    .toList();
             if (localBooks.isEmpty()) {
                 Messages.showInfoMessage(project, "还没有本地 TXT/EPUB 阅读记录。", "GuaReader");
                 return;

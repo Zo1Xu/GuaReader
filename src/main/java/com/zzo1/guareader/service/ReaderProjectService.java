@@ -11,9 +11,13 @@ import com.intellij.openapi.components.StoragePathMacros;
 import com.intellij.openapi.project.Project;
 import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.xmlb.XmlSerializerUtil;
+import com.zzo1.guareader.fanqie.FanqieChapter;
+import com.zzo1.guareader.fanqie.FanqieInput;
+import com.zzo1.guareader.fanqie.FanqieReaderController;
 import com.zzo1.guareader.model.Book;
 import com.zzo1.guareader.model.BookPage;
 import com.zzo1.guareader.model.BookPaginator;
+import com.zzo1.guareader.model.Chapter;
 import com.zzo1.guareader.model.InlayPaginator;
 import com.zzo1.guareader.parser.BookParseException;
 import com.zzo1.guareader.parser.BookParserRegistry;
@@ -47,10 +51,14 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     private List<BookPage> pages = List.of();
     private String loadError;
     private boolean decoyMode;
+    private FanqieChapter onlineChapter;
     private long contentRevision;
+    private boolean onlineRestoreRequested;
     private String localLoadInFlightId;
     private ScheduledFuture<?> pendingSave;
     private volatile boolean disposed;
+    public static final int RESTORE_PAGE = -2;
+    public static final int LAST_PAGE = -1;
 
     public ReaderProjectService(Project project) {
         this.project = project;
@@ -99,6 +107,8 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                     raw.id = Objects.requireNonNullElse(raw.id, "");
                     raw.title = Objects.requireNonNullElse(raw.title, "");
                     raw.sourcePath = Objects.requireNonNullElse(raw.sourcePath, "");
+                    raw.fanqieBookId = Objects.requireNonNullElse(raw.fanqieBookId, "");
+                    raw.fanqieChapterId = Objects.requireNonNullElse(raw.fanqieChapterId, "");
                     raw.pageIndex = Math.max(0, raw.pageIndex);
                     raw.inlayPageIndex = Math.max(0, raw.inlayPageIndex);
                     sanitizedBooks.add(raw);
@@ -106,6 +116,8 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             }
             sanitized.books = sanitizedBooks;
             state = sanitized;
+            onlineChapter = null;
+            onlineRestoreRequested = false;
             localLoadInFlightId = null;
             contentRevision++;
             activeBook = null;
@@ -122,6 +134,8 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     public void activate(Book book) {
         synchronized (stateLock) {
+            onlineChapter = null;
+            onlineRestoreRequested = false;
             localLoadInFlightId = null;
             contentRevision++;
             BookEntry entry = findEntry(book.id());
@@ -146,6 +160,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     }
 
     public boolean activateById(String id) {
+        String fanqieChapterId = null;
         LocalLoadTask asyncLocalTask = null;
         String syncSourcePath = null;
         String syncTitle = null;
@@ -155,7 +170,14 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             if (entry == null || entry.sourcePath == null || entry.sourcePath.isBlank()) {
                 return false;
             }
-            if (shouldLoadLocalAsync()) {
+            if (isFanqieEntry(entry)) {
+                if (project == null || !FanqieInput.validId(entry.fanqieChapterId)) {
+                    return false;
+                }
+                fanqieChapterId = entry.fanqieChapterId;
+            } else if (shouldLoadLocalAsync()) {
+                onlineChapter = null;
+                onlineRestoreRequested = false;
                 activeBook = null;
                 pages = List.of();
                 state.activeBookId = id;
@@ -168,6 +190,10 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             }
         }
 
+        if (fanqieChapterId != null) {
+            FanqieReaderController.getInstance(project).openChapter(fanqieChapterId, RESTORE_PAGE);
+            return true;
+        }
         if (asyncLocalTask != null) {
             fireChanged();
             launchLocalLoad(asyncLocalTask);
@@ -186,8 +212,75 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         }
     }
 
+    public long contentRevision() {
+        synchronized (stateLock) {
+            return contentRevision;
+        }
+    }
+
+    public FanqieChapter fanqieChapter() {
+        synchronized (stateLock) {
+            return onlineChapter;
+        }
+    }
+
+    public String savedFanqieChapter(String bookId) {
+        synchronized (stateLock) {
+            BookEntry entry = findEntry("fanqie:" + bookId);
+            return entry == null || entry.fanqieChapterId == null ? "" : entry.fanqieChapterId;
+        }
+    }
+
+    public void setOnlineMessage(String message) {
+        synchronized (stateLock) {
+            loadError = message;
+        }
+        fireChanged();
+    }
+
+    /** Only the currently requested chapter is held in memory. Page numbers are chapter-local. */
+    public void activateFanqie(FanqieChapter chapter, int requestedPage) {
+        String prefetchNextId;
+        synchronized (stateLock) {
+            String id = "fanqie:" + chapter.bookId();
+            BookEntry entry = findEntry(id);
+            if (entry == null) {
+                entry = new BookEntry();
+                entry.id = id;
+                entry.sharedPaginationMigrated = true;
+                state.books.add(entry);
+            }
+            int restoredPage = chapter.id().equals(entry.fanqieChapterId) ? entry.pageIndex : 0;
+            entry.title = chapter.bookTitle();
+            entry.sourcePath = "https://fanqienovel.com/page/" + chapter.bookId();
+            entry.fanqieBookId = chapter.bookId();
+            entry.fanqieChapterId = chapter.id();
+            entry.lastOpenedEpochMilli = System.currentTimeMillis();
+            onlineChapter = chapter;
+            localLoadInFlightId = null;
+            // This path is only an in-memory identifier; online entries never go through local parsers.
+            activeBook = new Book(id, chapter.bookTitle(), Path.of("fanqie-" + chapter.bookId()),
+                    List.of(new Chapter(chapter.title(), chapter.content())));
+            state.activeBookId = id;
+            pages = paginateShared(activeBook);
+            int page = requestedPage == RESTORE_PAGE ? restoredPage
+                    : requestedPage == LAST_PAGE ? pages.size() - 1 : requestedPage;
+            setSharedPageIndex(entry, page);
+            trimLibraryLocked();
+            loadError = null;
+            onlineRestoreRequested = true;
+            contentRevision++;
+            markStateChangedLocked(true);
+            prefetchNextId = prefetchCandidateLocked(entry);
+        }
+        fireChanged();
+        triggerPrefetch(prefetchNextId);
+    }
+
     public void nextPage() {
         boolean changed = false;
+        String navigateNextId = null;
+        String prefetchNextId = null;
         PendingLoad pendingLoad;
         synchronized (stateLock) {
             pendingLoad = ensureActiveLoadedLocked();
@@ -196,16 +289,23 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                 setSharedPageIndex(entry, entry.pageIndex + 1);
                 markStateChangedLocked(false);
                 changed = true;
+                prefetchNextId = prefetchCandidateLocked(entry);
+            } else if (onlineChapter != null && project != null) {
+                navigateNextId = onlineChapter.nextId();
             }
         }
         dispatchPendingLoad(pendingLoad);
         if (changed) {
             fireChanged();
+            triggerPrefetch(prefetchNextId);
+        } else if (navigateNextId != null) {
+            FanqieReaderController.getInstance(project).navigate(navigateNextId, 0);
         }
     }
 
     public void previousPage() {
         boolean changed = false;
+        String navigatePreviousId = null;
         PendingLoad pendingLoad;
         synchronized (stateLock) {
             pendingLoad = ensureActiveLoadedLocked();
@@ -214,17 +314,22 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                 setSharedPageIndex(entry, entry.pageIndex - 1);
                 markStateChangedLocked(false);
                 changed = true;
+            } else if (onlineChapter != null && project != null) {
+                navigatePreviousId = onlineChapter.previousId();
             }
         }
         dispatchPendingLoad(pendingLoad);
         if (changed) {
             fireChanged();
+        } else if (navigatePreviousId != null) {
+            FanqieReaderController.getInstance(project).navigate(navigatePreviousId, LAST_PAGE);
         }
     }
 
     public boolean goToPage(int pageNumber) {
         boolean changed = false;
         boolean valid;
+        String prefetchNextId = null;
         PendingLoad pendingLoad;
         synchronized (stateLock) {
             pendingLoad = ensureActiveLoadedLocked();
@@ -238,12 +343,14 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                     setSharedPageIndex(entry, pageIndex);
                     markStateChangedLocked(false);
                     changed = true;
+                    prefetchNextId = prefetchCandidateLocked(entry);
                 }
             }
         }
         dispatchPendingLoad(pendingLoad);
         if (changed) {
             fireChanged();
+            triggerPrefetch(prefetchNextId);
         }
         return valid;
     }
@@ -289,7 +396,8 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                 pageIndex + 1,
                 sourcePages.size(),
                 progress,
-                loadError
+                loadError,
+                onlineChapter == null ? null : onlineChapter.font()
         );
     }
 
@@ -308,7 +416,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         List<ChapterAnchor> anchors;
         synchronized (stateLock) {
             pendingLoad = ensureActiveLoadedLocked();
-            if (activeBook == null || pages.isEmpty()) {
+            if (activeBook == null || pages.isEmpty() || onlineChapter != null) {
                 anchors = List.of();
             } else {
                 List<ChapterAnchor> result = new ArrayList<>();
@@ -339,6 +447,8 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                     state.activeBookId = "";
                     activeBook = null;
                     pages = List.of();
+                    onlineChapter = null;
+                    onlineRestoreRequested = false;
                     localLoadInFlightId = null;
                     loadError = null;
                     contentRevision++;
@@ -442,11 +552,18 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         if (entry == null || entry.sourcePath == null || entry.sourcePath.isBlank()) {
             return null;
         }
+        if (isFanqieEntry(entry)) {
+            if (!onlineRestoreRequested && project != null && FanqieInput.validId(entry.fanqieChapterId)) {
+                onlineRestoreRequested = true;
+                return new PendingLoad(new OnlineRestoreTask(entry.id, entry.fanqieChapterId), null);
+            }
+            return null;
+        }
         if (shouldLoadLocalAsync()) {
             if (entry.id.equals(localLoadInFlightId)) {
                 return null;
             }
-            return new PendingLoad(prepareLocalLoadLocked(entry));
+            return new PendingLoad(null, prepareLocalLoadLocked(entry));
         }
         try {
             activeBook = parserRegistry.parse(Path.of(entry.sourcePath));
@@ -477,6 +594,24 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     private void dispatchPendingLoad(@Nullable PendingLoad pendingLoad) {
         if (pendingLoad == null || disposed) {
             return;
+        }
+        if (pendingLoad.onlineRestore() != null && project != null) {
+            OnlineRestoreTask task = pendingLoad.onlineRestore();
+            Application app = ApplicationManager.getApplication();
+            if (app != null) {
+                // Launch later: rendering a snapshot must never block the IDE with a network request.
+                app.invokeLater(() -> {
+                    boolean shouldOpen;
+                    synchronized (stateLock) {
+                        shouldOpen = !disposed && !project.isDisposed()
+                                && activeBook == null
+                                && task.entryId().equals(state.activeBookId);
+                    }
+                    if (shouldOpen) {
+                        FanqieReaderController.getInstance(project).openChapter(task.chapterId(), RESTORE_PAGE);
+                    }
+                });
+            }
         }
         if (pendingLoad.localLoad() != null) {
             launchLocalLoad(pendingLoad.localLoad());
@@ -548,6 +683,10 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         }
         Application app = ApplicationManager.getApplication();
         return app != null && app.isDispatchThread();
+    }
+
+    private static boolean isFanqieEntry(BookEntry entry) {
+        return entry.fanqieBookId != null && !entry.fanqieBookId.isBlank();
     }
 
     private @Nullable BookEntry activeEntry() {
@@ -629,6 +768,22 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         return nearest;
     }
 
+    private @Nullable String prefetchCandidateLocked(BookEntry entry) {
+        if (onlineChapter == null || project == null || pages.isEmpty()) {
+            return null;
+        }
+        if (entry.pageIndex >= Math.max(0, pages.size() - 2) && FanqieInput.validId(onlineChapter.nextId())) {
+            return onlineChapter.nextId();
+        }
+        return null;
+    }
+
+    private void triggerPrefetch(@Nullable String nextChapterId) {
+        if (nextChapterId != null && project != null && !disposed && !project.isDisposed()) {
+            FanqieReaderController.getInstance(project).prefetch(nextChapterId);
+        }
+    }
+
     private void trimLibraryLocked() {
         if (state.books.size() <= MAX_LIBRARY_ITEMS) {
             return;
@@ -673,6 +828,9 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         }
     }
 
+    private record OnlineRestoreTask(String entryId, String chapterId) {
+    }
+
     private record LocalLoadTask(
             String entryId,
             String title,
@@ -684,7 +842,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     ) {
     }
 
-    private record PendingLoad(@Nullable LocalLoadTask localLoad) {
+    private record PendingLoad(@Nullable OnlineRestoreTask onlineRestore, @Nullable LocalLoadTask localLoad) {
     }
 
     public static final class ReaderState {
@@ -707,6 +865,8 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         public String id = "";
         public String title = "";
         public String sourcePath = "";
+        public String fanqieBookId = "";
+        public String fanqieChapterId = "";
         public int pageIndex;
         public int inlayPageIndex;
         public boolean sharedPaginationMigrated;

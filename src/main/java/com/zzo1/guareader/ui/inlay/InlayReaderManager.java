@@ -78,7 +78,7 @@ public final class InlayReaderManager implements Disposable {
 
         ReaderSnapshot snapshot = service.inlaySnapshot();
         if (!snapshot.hasBook()) {
-            Messages.showInfoMessage(project, "请先在 Terminal+ 工具窗口中导入 TXT 或 EPUB。", "GuaReader");
+            Messages.showInfoMessage(project, "请先在 Terminal+ 中导入 TXT/EPUB，或通过“番茄”打开小说。", "GuaReader");
             return;
         }
         if (snapshot.decoyMode()) {

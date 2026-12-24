@@ -15,6 +15,7 @@ class ReaderActionsTest {
     void allActionsAreDumbAwareAndUpdateOnBackgroundThread() {
         List<AnAction> actions = List.of(
                 new ImportBookAction(),
+                new OpenFanqieAction(),
                 new NextPageAction(),
                 new PreviousPageAction(),
                 new ToggleInlayAction(),

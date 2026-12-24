@@ -112,6 +112,8 @@ class ReaderProjectServiceTest {
         broken.id = "broken";
         broken.title = null;
         broken.sourcePath = "missing.txt";
+        broken.fanqieBookId = null;
+        broken.fanqieChapterId = null;
         broken.pageIndex = -10;
         loaded.books.add(broken);
 

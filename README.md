@@ -2,7 +2,7 @@
 
 GuaReader 是一个支持 IntelliJ IDEA 和 Visual Studio Code 的轻量电子书阅读插件。它可以读取 TXT/EPUB，在 `Terminal+` 面板中伪装成构建输出，也可以把正文以注释风格显示在代码附近；两种视图共享分页、书库和阅读进度。
 
-> 当前版本：`0.3.0`。安装包同时支持 Windows、macOS 和 Linux。
+> 已发布版本：`0.3.0`。IDEA 源码开发版为 `0.4.0`，新增番茄小说阅读；下方 Release 下载仍指向已发布版。安装包同时支持 Windows、macOS 和 Linux。
 
 ## 下载
 
@@ -45,6 +45,22 @@ Windows、macOS 的安装步骤相同。macOS 可用 `⌘,` 打开 Settings。
 3. 用 `Prev` / `Next` 翻页，或编辑右下角当前页码并按 Enter 跳转；`Float` 切换停靠或浮动；`Inlay` 在当前光标行下方显示或隐藏正文。
 4. 在 `Settings/Preferences | Tools | GuaReader` 调整外观和分页。
 5. 紧急隐藏时使用 `Panic` 或对应快捷键。
+
+### 番茄小说（IDEA 0.4.0）
+
+1. 在 Terminal+ 点击 **番茄 → 通过 ID / 链接打开**，或运行 Tools → GuaReader → 打开番茄小说。
+2. 粘贴番茄书籍 ID、`https://fanqienovel.com/page/书籍ID` 或 `https://fanqienovel.com/reader/章节ID`。
+3. 正文仍在原有 Terminal+ 中显示；点击 **Inlay** 或按 `Alt+I`，即可在代码行中阅读。
+4. 面板和 Inlay 共用当前页。页码及百分比表示**当前章节**的进度；章末再次下一页会加载下一章，章首上一页会进入上一章末页。
+5. “番茄”菜单提供目录、上下章、最近阅读和重新加载。本地保存书籍、章节 ID 和当前页，重新打开可继续阅读。
+
+公开章节默认匿名读取。需要账号权限时，可通过“番茄 → 导入官网 Cookie（高级）”导入自己的官网 Cookie；先验证账号，再存入 IDEA Password Safe。受限章节才读取该会话并重试，字体 CDN 请求不携带 Cookie。暂未移植参考项目的扫码/短信登录和个人书架同步；“最近阅读”是本项目的阅读记录。
+
+正文按章请求，不整本下载。网络失败或官网限制不会替换当前正文，也不会把试读内容当作全文。字体无法加载时明确提示，不展示乱码。官网结构变化可能需要更新适配器。
+
+番茄正文中的私有字形使用官网专用字体原生绘制，字号、颜色、粗体/斜体继续跟随阅读设置或代码注释样式。字体外形受官网字形影响；复制这些字形编码不能保证得到普通汉字。TXT/EPUB 不受影响。
+
+从源码构建的 IDEA 包位于 `build/distributions/gua-reader-0.4.0.zip`，使用 “Install Plugin from Disk…” 安装。本次不更新 VS Code 扩展。
 
 ### IDEA 默认快捷键
 
@@ -165,6 +181,10 @@ npm run package
 
 ## 隐私与许可
 
-GuaReader 只保存电子书原始路径、标题、页码和显示配置，不保存正文。IDEA 状态位于当前项目的私有工作区配置中；VS Code 阅读状态位于扩展的全局配置中。电子书文件由用户在本地选择和读取。
+本地 TXT/EPUB 只保存原始路径、标题、页码和显示配置，不保存正文。IDEA 状态位于当前项目的私有工作区配置中；VS Code 阅读状态位于扩展的全局配置中。
+
+IDEA 番茄阅读另外保存书籍 ID、章节 ID、官网链接和当前页。打开或恢复在线书籍会访问番茄官网并按需获取当前章节及字体，不在项目中保存正文或字体，也不向番茄同步阅读进度。Cookie 仅在用户主动导入后存入 IDEA Password Safe，不写入工作区或普通设置；通过“清除登录状态”可移除。字体由 Java 运行时加载和管理。
 
 本项目采用 [GNU Affero General Public License v3.0](LICENSE)（`AGPL-3.0-only`）。
+
+番茄适配参考及字体解析依赖说明见 [THIRD_PARTY_NOTICES.md](THIRD_PARTY_NOTICES.md)。

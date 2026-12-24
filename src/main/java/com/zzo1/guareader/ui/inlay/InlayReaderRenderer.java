@@ -5,6 +5,7 @@ import com.intellij.openapi.editor.EditorCustomElementRenderer;
 import com.intellij.openapi.editor.Inlay;
 import com.intellij.openapi.editor.ex.util.EditorUtil;
 import com.intellij.openapi.editor.markup.TextAttributes;
+import com.zzo1.guareader.fanqie.FanqieFont;
 import com.zzo1.guareader.service.ReaderSnapshot;
 import com.zzo1.guareader.ui.ReaderFontResolver;
 import org.jetbrains.annotations.NotNull;
@@ -26,6 +27,7 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
     private ReaderSnapshot snapshot;
     private CommentStyleResolver.CommentStyle commentStyle;
     private List<String> contentLines;
+    private Font chapterFont;
     private int cachedMeasuredWidth = -1;
 
     InlayReaderRenderer(
@@ -41,12 +43,20 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
     void updateSnapshot(ReaderSnapshot next) {
         this.snapshot = next;
         this.contentLines = next.content().lines().toList();
+        this.chapterFont = deriveChapterFont(next.contentFont());
         this.cachedMeasuredWidth = -1;
     }
 
     void refreshStyle(int anchorOffset) {
         this.commentStyle = CommentStyleResolver.resolve(editor, anchorOffset);
+        this.chapterFont = deriveChapterFont(snapshot == null ? null : snapshot.contentFont());
         this.cachedMeasuredWidth = -1;
+    }
+
+    private Font deriveChapterFont(Font base) {
+        return base == null
+                ? null
+                : base.deriveFont(commentStyle.fontStyle(), editor.getColorsScheme().getEditorFontSize2D());
     }
 
     @Override
@@ -176,6 +186,9 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
     }
 
     private Font resolveFont(int codePoint) {
+        if (chapterFont != null && FanqieFont.usesPrivateGlyph(codePoint)) {
+            return chapterFont;
+        }
         if (codePoint <= 0xFFFF) {
             return EditorUtil.fontForChar((char) codePoint, commentStyle.fontStyle(), editor).getFont();
         }
@@ -196,6 +209,9 @@ final class InlayReaderRenderer implements EditorCustomElementRenderer {
     }
 
     private String headerMetadata() {
+        if (snapshot.errorMessage() != null && !snapshot.errorMessage().isBlank()) {
+            return snapshot.errorMessage();
+        }
         return snapshot.chapterTitle() + "  ·  " + snapshot.pageNumber() + "/" + snapshot.pageCount();
     }
 
