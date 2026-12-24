@@ -11,6 +11,7 @@ import {
 const GLOBAL_STATE_KEY = 'guaReader.state.v2';
 const LEGACY_WORKSPACE_STATE_KEY = 'guaReader.state.v1';
 const WORKSPACE_MIGRATION_KEY = 'guaReader.state.v2.migrated';
+const PERSIST_DEBOUNCE_MS = 500;
 
 export type { StoredBook } from './core/persistedState';
 
@@ -49,6 +50,9 @@ export class ReaderService implements vscode.Disposable {
   private loadError: string | undefined;
   private decoyMode = false;
   private needsWorkspaceMigration: boolean;
+  private persistTimer: ReturnType<typeof setTimeout> | undefined;
+  private dirty = false;
+  private persistChain: Promise<void> = Promise.resolve();
 
   constructor(private readonly context: vscode.ExtensionContext) {
     const globalState = context.globalState.get<unknown>(GLOBAL_STATE_KEY);
@@ -100,7 +104,7 @@ export class ReaderService implements vscode.Disposable {
       pageIndex: entry.pageIndex + 1,
       lastOpenedEpochMilli: Date.now(),
     });
-    await this.persistAndFire();
+    this.fireAndSchedulePersist();
     return true;
   }
 
@@ -114,7 +118,7 @@ export class ReaderService implements vscode.Disposable {
       pageIndex: entry.pageIndex - 1,
       lastOpenedEpochMilli: Date.now(),
     });
-    await this.persistAndFire();
+    this.fireAndSchedulePersist();
     return true;
   }
 
@@ -126,7 +130,7 @@ export class ReaderService implements vscode.Disposable {
     const pageIndex = pageNumber - 1;
     if (entry.pageIndex !== pageIndex) {
       this.replaceEntry({ ...entry, pageIndex, lastOpenedEpochMilli: Date.now() });
-      await this.persistAndFire();
+      this.fireAndSchedulePersist();
     }
     return true;
   }
@@ -139,7 +143,8 @@ export class ReaderService implements vscode.Disposable {
       if (entry) {
         const pageIndex = current ? matchingPageIndex(this.pages, current) : 0;
         this.replaceEntry({ ...entry, pageIndex: clamp(pageIndex, 0, this.pages.length - 1) });
-        await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
+        this.dirty = true;
+        await this.flush();
       }
     }
     this.changedEmitter.fire();
@@ -203,7 +208,24 @@ export class ReaderService implements vscode.Disposable {
     };
   }
 
+  async flush(): Promise<void> {
+    if (this.persistTimer !== undefined) {
+      clearTimeout(this.persistTimer);
+      this.persistTimer = undefined;
+    }
+    if (this.dirty) {
+      this.dirty = false;
+      const snapshot = this.state;
+      this.persistChain = this.persistChain.then(
+        () => Promise.resolve(this.context.globalState.update(GLOBAL_STATE_KEY, snapshot)),
+        () => Promise.resolve(this.context.globalState.update(GLOBAL_STATE_KEY, snapshot)),
+      );
+    }
+    await this.persistChain;
+  }
+
   dispose(): void {
+    void this.flush();
     this.changedEmitter.dispose();
   }
 
@@ -277,9 +299,22 @@ export class ReaderService implements vscode.Disposable {
     };
   }
 
-  private async persistAndFire(): Promise<void> {
-    await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
+  private fireAndSchedulePersist(): void {
+    this.dirty = true;
     this.changedEmitter.fire();
+    if (this.persistTimer !== undefined) {
+      clearTimeout(this.persistTimer);
+    }
+    this.persistTimer = setTimeout(() => {
+      this.persistTimer = undefined;
+      void this.flush();
+    }, PERSIST_DEBOUNCE_MS);
+  }
+
+  private async persistAndFire(): Promise<void> {
+    this.dirty = true;
+    this.changedEmitter.fire();
+    await this.flush();
   }
 }
 

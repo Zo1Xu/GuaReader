@@ -4,6 +4,7 @@ import { ReaderService } from './readerService';
 import { ReaderViewProvider } from './readerViewProvider';
 
 let activeInlineReader: InlineReader | undefined;
+let activeReaderService: ReaderService | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const service = new ReaderService(context);
@@ -11,6 +12,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   const viewProvider = new ReaderViewProvider(service);
   const inlineReader = new InlineReader(service, context.globalState);
   activeInlineReader = inlineReader;
+  activeReaderService = service;
 
   context.subscriptions.push(
     service,
@@ -73,8 +75,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 export async function deactivate(): Promise<void> {
   const inlineReader = activeInlineReader;
+  const service = activeReaderService;
   activeInlineReader = undefined;
+  activeReaderService = undefined;
   await inlineReader?.shutdown();
+  await service?.flush();
 }
 
 function command(commandId: string, callback: (...args: unknown[]) => unknown): vscode.Disposable {
