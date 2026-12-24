@@ -14,6 +14,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EpubBookParserTest {
@@ -51,6 +53,34 @@ class EpubBookParserTest {
         assertEquals(2, book.chapters().size());
         assertEquals("第二章", book.chapters().getFirst().title());
         assertTrue(book.chapters().getFirst().content().contains("第二段文字"));
+    }
+
+    @Test
+    void excludesHeadTitleAndPreservesInlineChineseContinuity() {
+        String html = """
+                <html>
+                  <head><title>不应该出现在正文的标题</title><style>p{color:red;}</style></head>
+                  <body>
+                    <h1>第一章 &mdash; 序幕</h1>
+                    <p><span>你</span><span>好</span><ruby>世界<rt>shijie</rt></ruby>。</p>
+                    <p><em>Hello</em> <strong>world</strong>&hellip;</p>
+                    <script>alert(1)</script>
+                  </body>
+                </html>
+                """;
+        EpubBookParser.HtmlText extracted = EpubBookParser.extractHtml(html);
+
+        assertEquals("第一章 — 序幕", extracted.title());
+        assertFalse(extracted.text().contains("不应该出现在正文的标题"));
+        assertFalse(extracted.text().contains("shijie"));
+        assertFalse(extracted.text().contains("alert"));
+        assertTrue(extracted.text().contains("你好世界。"));
+        assertTrue(extracted.text().contains("Hello world…"));
+    }
+
+    @Test
+    void rejectsZipPathTraversalOutsideArchiveRoot() {
+        assertThrows(BookParseException.class, () -> EpubBookParser.normalizeZipPath("../../outside.xhtml"));
     }
 
     private static void writeZip(Path path, Map<String, String> entries) throws Exception {

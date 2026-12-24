@@ -17,6 +17,7 @@ repositories {
 }
 
 dependencies {
+    implementation("org.jsoup:jsoup:1.21.2")
     intellijPlatform {
         intellijIdeaCommunity("2024.3")
         testFramework(TestFrameworkType.Platform)

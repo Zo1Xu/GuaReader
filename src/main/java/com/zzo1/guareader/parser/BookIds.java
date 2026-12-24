@@ -5,13 +5,14 @@ import java.nio.file.Path;
 import java.security.MessageDigest;
 import java.security.NoSuchAlgorithmException;
 import java.util.HexFormat;
+import java.util.Locale;
 
 final class BookIds {
     private BookIds() {
     }
 
     static String forPath(Path path) {
-        String normalized = path.toAbsolutePath().normalize().toString().toLowerCase();
+        String normalized = path.toAbsolutePath().normalize().toString().toLowerCase(Locale.ROOT);
         try {
             byte[] digest = MessageDigest.getInstance("SHA-256")
                     .digest(normalized.getBytes(StandardCharsets.UTF_8));

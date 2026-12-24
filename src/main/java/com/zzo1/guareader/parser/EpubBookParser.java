@@ -2,18 +2,20 @@ package com.zzo1.guareader.parser;
 
 import com.zzo1.guareader.model.Book;
 import com.zzo1.guareader.model.Chapter;
+import org.jsoup.Jsoup;
+import org.jsoup.nodes.Document;
+import org.jsoup.nodes.Element;
+import org.jsoup.nodes.Node;
+import org.jsoup.nodes.TextNode;
+import org.jsoup.select.NodeTraversor;
+import org.jsoup.select.NodeVisitor;
 
-import javax.swing.text.MutableAttributeSet;
-import javax.swing.text.html.HTML;
-import javax.swing.text.html.HTMLEditorKit;
-import javax.swing.text.html.parser.ParserDelegator;
 import javax.xml.stream.XMLInputFactory;
 import javax.xml.stream.XMLStreamConstants;
 import javax.xml.stream.XMLStreamReader;
+import java.io.ByteArrayInputStream;
 import java.io.IOException;
 import java.io.InputStream;
-import java.io.InputStreamReader;
-import java.io.Reader;
 import java.net.URLDecoder;
 import java.nio.charset.StandardCharsets;
 import java.nio.file.Path;
@@ -30,6 +32,7 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipFile;
 
 public final class EpubBookParser implements BookParser {
+    private static final int MAX_ENTRY_SIZE = 64 * 1024 * 1024;
     private static final Set<String> BLOCK_TAGS = Set.of(
             "address", "article", "aside", "blockquote", "br", "div", "dl", "dt", "dd",
             "figcaption", "figure", "footer", "h1", "h2", "h3", "h4", "h5", "h6",
@@ -68,7 +71,8 @@ public final class EpubBookParser implements BookParser {
     private static String findPackagePath(ZipFile archive) throws Exception {
         ZipEntry container = archive.getEntry("META-INF/container.xml");
         if (container != null) {
-            try (InputStream input = archive.getInputStream(container)) {
+            byte[] bytes = readEntryBytes(archive, container);
+            try (InputStream input = new ByteArrayInputStream(bytes)) {
                 XMLStreamReader reader = secureXmlFactory().createXMLStreamReader(input);
                 try {
                     while (reader.hasNext()) {
@@ -86,12 +90,12 @@ public final class EpubBookParser implements BookParser {
             }
         }
 
-        return archive.stream()
+        String opf = archive.stream()
                 .map(ZipEntry::getName)
                 .filter(name -> name.toLowerCase(Locale.ROOT).endsWith(".opf"))
                 .findFirst()
-                .map(EpubBookParser::normalizeZipPath)
                 .orElseThrow(() -> new BookParseException("EPUB 中找不到 OPF package 文档"));
+        return normalizeZipPath(opf);
     }
 
     private static PackageDocument readPackageDocument(ZipFile archive, String packagePath) throws Exception {
@@ -103,7 +107,8 @@ public final class EpubBookParser implements BookParser {
         Map<String, ManifestItem> manifest = new LinkedHashMap<>();
         List<String> spine = new ArrayList<>();
         String title = null;
-        try (InputStream input = archive.getInputStream(entry)) {
+        byte[] bytes = readEntryBytes(archive, entry);
+        try (InputStream input = new ByteArrayInputStream(bytes)) {
             XMLStreamReader reader = secureXmlFactory().createXMLStreamReader(input);
             try {
                 while (reader.hasNext()) {
@@ -165,95 +170,110 @@ public final class EpubBookParser implements BookParser {
             if (entry == null) {
                 continue;
             }
-            try (Reader input = new InputStreamReader(archive.getInputStream(entry), StandardCharsets.UTF_8)) {
-                HtmlText html = extractHtml(input);
-                if (!html.text().isBlank()) {
-                    String chapterTitle = html.title().isBlank()
-                            ? removeExtension(Path.of(entryPath).getFileName().toString())
-                            : html.title();
-                    chapters.add(new Chapter(chapterTitle, html.text()));
-                }
+            String rawHtml = decodeHtmlBytes(readEntryBytes(archive, entry));
+            HtmlText html = extractHtml(rawHtml);
+            if (!html.text().isBlank()) {
+                String chapterTitle = html.title().isBlank()
+                        ? removeExtension(Path.of(entryPath).getFileName().toString())
+                        : html.title();
+                chapters.add(new Chapter(chapterTitle, html.text()));
             }
         }
         return chapters;
     }
 
-    private static HtmlText extractHtml(Reader input) throws IOException {
+    private static byte[] readEntryBytes(ZipFile archive, ZipEntry entry) throws IOException, BookParseException {
+        if (entry.getSize() > MAX_ENTRY_SIZE) {
+            throw new BookParseException("EPUB 条目解压后过大：" + entry.getName());
+        }
+        try (InputStream input = archive.getInputStream(entry)) {
+            byte[] bytes = input.readNBytes(MAX_ENTRY_SIZE + 1);
+            if (bytes.length > MAX_ENTRY_SIZE) {
+                throw new BookParseException("EPUB 条目解压后过大：" + entry.getName());
+            }
+            return bytes;
+        }
+    }
+
+    private static String decodeHtmlBytes(byte[] bytes) {
+        if (bytes.length >= 3
+                && bytes[0] == (byte) 0xEF
+                && bytes[1] == (byte) 0xBB
+                && bytes[2] == (byte) 0xBF) {
+            return new String(bytes, 3, bytes.length - 3, StandardCharsets.UTF_8);
+        }
+        if (bytes.length >= 2 && bytes[0] == (byte) 0xFF && bytes[1] == (byte) 0xFE) {
+            return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16LE);
+        }
+        if (bytes.length >= 2 && bytes[0] == (byte) 0xFE && bytes[1] == (byte) 0xFF) {
+            return new String(bytes, 2, bytes.length - 2, StandardCharsets.UTF_16BE);
+        }
+        return new String(bytes, StandardCharsets.UTF_8);
+    }
+
+    static HtmlText extractHtml(String rawHtml) {
+        Document document = Jsoup.parse(rawHtml);
+        Element body = document.body();
+        body.select("script, style, noscript, svg, rt, rp").remove();
+
+        String heading = "";
+        Element headingElement = body.selectFirst("h1, h2, h3");
+        if (headingElement != null) {
+            heading = headingElement.text().replace('\u00A0', ' ').replaceAll("\\s+", " ").strip();
+            headingElement.remove();
+        }
+
         StringBuilder text = new StringBuilder();
-        StringBuilder heading = new StringBuilder();
-        final int[] ignoredDepth = {0};
-        final boolean[] inHeading = {false};
-        final boolean[] capturedHeading = {false};
-
-        new ParserDelegator().parse(input, new HTMLEditorKit.ParserCallback() {
+        NodeTraversor.traverse(new NodeVisitor() {
             @Override
-            public void handleStartTag(HTML.Tag tag, MutableAttributeSet attributes, int position) {
-                String name = tag.toString().toLowerCase(Locale.ROOT);
-                if (name.equals("script") || name.equals("style")) {
-                    ignoredDepth[0]++;
+            public void head(Node node, int depth) {
+                if (node instanceof Element element) {
+                    if (BLOCK_TAGS.contains(element.normalName())) {
+                        appendNewline(text);
+                    }
+                } else if (node instanceof TextNode textNode) {
+                    appendHtmlText(text, textNode.getWholeText());
                 }
-                if (!capturedHeading[0] && (name.equals("h1") || name.equals("h2") || name.equals("h3"))) {
-                    inHeading[0] = true;
-                }
-                if (BLOCK_TAGS.contains(name)) {
+            }
+
+            @Override
+            public void tail(Node node, int depth) {
+                if (node instanceof Element element && BLOCK_TAGS.contains(element.normalName())) {
                     appendNewline(text);
                 }
             }
-
-            @Override
-            public void handleEndTag(HTML.Tag tag, int position) {
-                String name = tag.toString().toLowerCase(Locale.ROOT);
-                if (name.equals("script") || name.equals("style")) {
-                    ignoredDepth[0] = Math.max(0, ignoredDepth[0] - 1);
-                }
-                if (inHeading[0] && (name.equals("h1") || name.equals("h2") || name.equals("h3"))) {
-                    inHeading[0] = false;
-                    capturedHeading[0] = !heading.isEmpty();
-                }
-                if (BLOCK_TAGS.contains(name)) {
-                    appendNewline(text);
-                }
-            }
-
-            @Override
-            public void handleSimpleTag(HTML.Tag tag, MutableAttributeSet attributes, int position) {
-                if (BLOCK_TAGS.contains(tag.toString().toLowerCase(Locale.ROOT))) {
-                    appendNewline(text);
-                }
-            }
-
-            @Override
-            public void handleText(char[] data, int position) {
-                if (ignoredDepth[0] > 0) {
-                    return;
-                }
-                String value = new String(data).replaceAll("\\s+", " ").strip();
-                if (value.isEmpty()) {
-                    return;
-                }
-                if (inHeading[0] && !capturedHeading[0]) {
-                    appendText(heading, value);
-                    return;
-                }
-                appendText(text, value);
-            }
-        }, true);
+        }, body);
 
         String normalized = text.toString()
                 .replaceAll("[ \\t]+\\n", "\n")
                 .replaceAll("\\n{3,}", "\n\n")
                 .strip();
-        return new HtmlText(heading.toString().strip(), normalized);
+        return new HtmlText(heading, normalized);
     }
 
-    private static void appendText(StringBuilder target, String value) {
-        if (!target.isEmpty()) {
+    private static void appendHtmlText(StringBuilder target, String raw) {
+        boolean pendingSpace = false;
+        for (int i = 0; i < raw.length(); i++) {
+            char ch = raw.charAt(i);
+            if (ch == '\u00A0' || ch == ' ' || ch == '\t' || ch == '\n' || ch == '\r' || ch == '\f') {
+                pendingSpace = true;
+            } else {
+                if (pendingSpace && !target.isEmpty()) {
+                    char last = target.charAt(target.length() - 1);
+                    if (last != '\n' && last != ' ') {
+                        target.append(' ');
+                    }
+                }
+                pendingSpace = false;
+                target.append(ch);
+            }
+        }
+        if (pendingSpace && !target.isEmpty()) {
             char last = target.charAt(target.length() - 1);
-            if (!Character.isWhitespace(last)) {
+            if (last != '\n' && last != ' ') {
                 target.append(' ');
             }
         }
-        target.append(value);
     }
 
     private static void appendNewline(StringBuilder target) {
@@ -288,7 +308,7 @@ public final class EpubBookParser implements BookParser {
         return normalizeZipPath(parent + decoded);
     }
 
-    private static String normalizeZipPath(String raw) {
+    static String normalizeZipPath(String raw) throws BookParseException {
         String cleaned = raw.replace('\\', '/');
         Deque<String> parts = new ArrayDeque<>();
         for (String part : cleaned.split("/")) {
@@ -296,9 +316,10 @@ public final class EpubBookParser implements BookParser {
                 continue;
             }
             if (part.equals("..")) {
-                if (!parts.isEmpty()) {
-                    parts.removeLast();
+                if (parts.isEmpty()) {
+                    throw new BookParseException("EPUB 路径越界：" + raw);
                 }
+                parts.removeLast();
                 continue;
             }
             parts.addLast(part);
@@ -322,6 +343,6 @@ public final class EpubBookParser implements BookParser {
     private record PackageDocument(String title, Map<String, ManifestItem> manifest, List<String> spine) {
     }
 
-    private record HtmlText(String title, String text) {
+    record HtmlText(String title, String text) {
     }
 }
