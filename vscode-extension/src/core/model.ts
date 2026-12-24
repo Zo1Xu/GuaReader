@@ -18,6 +18,9 @@ export interface BookPage {
   readonly content: string;
 }
 
+/** A place in the text. Unlike a page number it stays valid when the layout changes. */
+export type TextPosition = Pick<BookPage, 'chapterIndex' | 'startOffset'>;
+
 export interface PaginationOptions {
   readonly minimumCharactersPerLine: number;
   readonly maximumCharactersPerLine: number;

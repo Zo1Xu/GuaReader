@@ -4,7 +4,7 @@
     <vendor url="https://github.com/596927332/GuaReader">zzo1</vendor>
 
     <description><![CDATA[
-        <p>A project-scoped TXT and EPUB reader for IntelliJ IDEA.</p>
+        <p>A project-scoped TXT, EPUB and Fanqie Novel reader for IntelliJ IDEA.</p>
         <p>Read in a terminal-styled bottom tool window, switch it to a floating window,
         or render the current page between code lines without modifying source files.</p>
     ]]></description>
@@ -32,6 +32,11 @@
                     class="com.zzo1.guareader.action.ImportBookAction"
                     text="Import TXT/EPUB..."
                     description="Import a TXT or EPUB e-book"/>
+
+            <action id="GuaReader.OpenFanqie"
+                    class="com.zzo1.guareader.action.OpenFanqieAction"
+                    text="打开番茄小说..."
+                    description="通过书籍 ID 或链接在 Terminal+ 和 Inlay 中阅读番茄小说"/>
 
             <separator/>
 

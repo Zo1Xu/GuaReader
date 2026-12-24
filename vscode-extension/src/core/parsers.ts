@@ -4,7 +4,7 @@ import path from 'node:path';
 import { Book, Chapter } from './model';
 import { ZipArchive, normalizeZipPath } from './zip';
 
-const CHAPTER_HEADING = /^[\t ]*((?:第[0-9零〇一二三四五六七八九十百千万两]+[章节卷回部篇]|Chapter\s+(?:[0-9]+|[IVXLCDM]+))[^\r\n]*)$/gmi;
+const CHAPTER_HEADING = /^[\t ]*((?:【?第[0-9零〇一二三四五六七八九十百千万两]+[章节卷回部篇]】?[^\r\n]*|Chapter\s+(?:[0-9]+|[IVXLCDM]+)[^\r\n]*|(?:序章|序言|楔子|引子|前言|番外篇?|尾声|后记)(?:[\t :：·—\-0-9零〇一二三四五六七八九十][^\r\n]*)?))$/gmi;
 const BLOCK_TAGS = 'address|article|aside|blockquote|br|div|dl|dt|dd|figcaption|figure|footer|h1|h2|h3|h4|h5|h6|header|hr|li|main|nav|ol|p|pre|section|table|tr|ul';
 
 export class BookParseError extends Error {
@@ -27,16 +27,7 @@ export async function parseBook(sourcePath: string): Promise<Book> {
 
 export function parseTxt(sourcePath: string, bytes: Uint8Array): Book {
   try {
-    let data = bytes;
-    if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
-      data = bytes.slice(3);
-    }
-    let text: string;
-    try {
-      text = new TextDecoder('utf-8', { fatal: true }).decode(data);
-    } catch {
-      text = new TextDecoder('gb18030', { fatal: true }).decode(data);
-    }
+    let text = decodeTxtBytes(bytes);
     text = text.replace(/\r\n/g, '\n').replace(/\r/g, '\n').replace(/\0/g, '').trim();
     if (text.length === 0) {
       throw new BookParseError('TXT 文件没有可显示的文字');
@@ -48,6 +39,51 @@ export function parseTxt(sourcePath: string, bytes: Uint8Array): Book {
     }
     throw new BookParseError(`无法读取 TXT 文件：${errorMessage(error)}`, { cause: error });
   }
+}
+
+function decodeTxtBytes(bytes: Uint8Array): string {
+  if (bytes.length >= 3 && bytes[0] === 0xef && bytes[1] === 0xbb && bytes[2] === 0xbf) {
+    return new TextDecoder('utf-8', { fatal: false }).decode(bytes.subarray(3));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xff && bytes[1] === 0xfe) {
+    return new TextDecoder('utf-16le', { fatal: false }).decode(bytes.subarray(2));
+  }
+  if (bytes.length >= 2 && bytes[0] === 0xfe && bytes[1] === 0xff) {
+    return new TextDecoder('utf-16be', { fatal: false }).decode(bytes.subarray(2));
+  }
+  try {
+    return new TextDecoder('utf-8', { fatal: true }).decode(bytes);
+  } catch {
+    try {
+      return new TextDecoder('gb18030', { fatal: true }).decode(bytes);
+    } catch {
+      const utf8 = new TextDecoder('utf-8', { fatal: false }).decode(bytes);
+      const gb = new TextDecoder('gb18030', { fatal: false }).decode(bytes);
+      const utf8Replacements = countReplacements(utf8);
+      const gbReplacements = countReplacements(gb);
+      let nonAsciiBytes = 0;
+      for (let i = 0; i < bytes.length; i += 1) {
+        if ((bytes[i] & 0x80) !== 0) {
+          nonAsciiBytes += 1;
+        }
+      }
+      if (utf8Replacements <= gbReplacements
+        || (nonAsciiBytes > 0 && utf8Replacements * 20 < nonAsciiBytes)) {
+        return utf8;
+      }
+      return gb;
+    }
+  }
+}
+
+function countReplacements(value: string): number {
+  let count = 0;
+  for (let i = 0; i < value.length; i += 1) {
+    if (value.charCodeAt(i) === 0xfffd) {
+      count += 1;
+    }
+  }
+  return count;
 }
 
 export function parseEpub(sourcePath: string, bytes: Uint8Array): Book {
@@ -203,7 +239,10 @@ function resolveRelativeZipPath(packagePath: string, href: string): string {
 
 function extractHtml(html: string): { title: string; text: string } {
   let content = html.replace(/<!--[\s\S]*?-->/g, '');
-  content = content.replace(/<(script|style)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
+  // XHTML elements may close themselves. Resolve those first, or they would pair with a later end tag below.
+  content = content.replace(/<(?:head|script|style|noscript|svg|rt|rp)\b[^>]*\/>/gi, '');
+  content = content.replace(/<(h[1-3])\b[^>]*\/>/gi, '<$1></$1>');
+  content = content.replace(/<(head|script|style|noscript|svg|rt|rp)\b[^>]*>[\s\S]*?<\/\1\s*>/gi, '');
   const headingPattern = /<h[1-3]\b[^>]*>([\s\S]*?)<\/h[1-3]\s*>/i;
   const heading = headingPattern.exec(content);
   const title = heading ? textFromMarkup(heading[1]) : '';
@@ -213,7 +252,7 @@ function extractHtml(html: string): { title: string; text: string } {
   const blockPattern = new RegExp(`</?(?:${BLOCK_TAGS})\\b[^>]*>`, 'gi');
   content = content
     .replace(blockPattern, '\n')
-    .replace(/<[^>]+>/g, ' ');
+    .replace(/<[^>]+>/g, '');
   const text = decodeEntities(content)
     .replace(/[ \t\f\v\u00a0]+\n/g, '\n')
     .replace(/\n[ \t\f\v\u00a0]+/g, '\n')
@@ -233,13 +272,45 @@ function attributes(source: string): Map<string, string> {
 }
 
 function textFromMarkup(value: string): string {
-  return decodeEntities(value.replace(/<[^>]+>/g, ' ')).replace(/\s+/g, ' ').trim();
+  return decodeEntities(value.replace(/<[^>]+>/g, '')).replace(/\s+/g, ' ').trim();
 }
 
+const NAMED_HTML_ENTITIES: Readonly<Record<string, string>> = {
+  amp: '&',
+  apos: "'",
+  gt: '>',
+  lt: '<',
+  nbsp: '\u00a0',
+  quot: '"',
+  mdash: '\u2014',
+  ndash: '\u2013',
+  hellip: '\u2026',
+  ldquo: '\u201c',
+  rdquo: '\u201d',
+  lsquo: '\u2018',
+  rsquo: '\u2019',
+  laquo: '\u00ab',
+  raquo: '\u00bb',
+  copy: '\u00a9',
+  reg: '\u00ae',
+  trade: '\u2122',
+  bull: '\u2022',
+  middot: '\u00b7',
+  times: '\u00d7',
+  divide: '\u00f7',
+  ensp: '\u2002',
+  emsp: '\u2003',
+  thinsp: '\u2009',
+  deg: '\u00b0',
+  plusmn: '\u00b1',
+  sect: '\u00a7',
+  para: '\u00b6',
+  shy: '',
+  zwj: '\u200d',
+  zwnj: '\u200c',
+};
+
 function decodeEntities(value: string): string {
-  const named: Record<string, string> = {
-    amp: '&', apos: "'", gt: '>', lt: '<', nbsp: '\u00a0', quot: '"',
-  };
   return value.replace(/&(#x[0-9a-f]+|#[0-9]+|[a-z][a-z0-9]+);/gi, (match, entity: string) => {
     if (entity.startsWith('#x') || entity.startsWith('#X')) {
       const codePoint = Number.parseInt(entity.slice(2), 16);
@@ -249,7 +320,7 @@ function decodeEntities(value: string): string {
       const codePoint = Number.parseInt(entity.slice(1), 10);
       return validCodePoint(codePoint) ? String.fromCodePoint(codePoint) : match;
     }
-    return named[entity.toLowerCase()] ?? match;
+    return NAMED_HTML_ENTITIES[entity.toLowerCase()] ?? match;
   });
 }
 

@@ -4,13 +4,18 @@ import { ReaderService } from './readerService';
 import { ReaderViewProvider } from './readerViewProvider';
 
 let activeInlineReader: InlineReader | undefined;
+let activeReaderService: ReaderService | undefined;
 
 export async function activate(context: vscode.ExtensionContext): Promise<void> {
   const service = new ReaderService(context);
   await service.initialize();
-  const viewProvider = new ReaderViewProvider(service);
+  const extensionVersion = typeof context.extension.packageJSON?.version === 'string'
+    ? context.extension.packageJSON.version
+    : '0.3.0';
+  const viewProvider = new ReaderViewProvider(service, extensionVersion);
   const inlineReader = new InlineReader(service, context.globalState);
   activeInlineReader = inlineReader;
+  activeReaderService = service;
 
   context.subscriptions.push(
     service,
@@ -73,8 +78,11 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
 
 export async function deactivate(): Promise<void> {
   const inlineReader = activeInlineReader;
+  const service = activeReaderService;
   activeInlineReader = undefined;
+  activeReaderService = undefined;
   await inlineReader?.shutdown();
+  await service?.flush();
 }
 
 function command(commandId: string, callback: (...args: unknown[]) => unknown): vscode.Disposable {

@@ -14,6 +14,8 @@ import java.util.zip.ZipEntry;
 import java.util.zip.ZipOutputStream;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
+import static org.junit.jupiter.api.Assertions.assertFalse;
+import static org.junit.jupiter.api.Assertions.assertThrows;
 import static org.junit.jupiter.api.Assertions.assertTrue;
 
 class EpubBookParserTest {
@@ -51,6 +53,77 @@ class EpubBookParserTest {
         assertEquals(2, book.chapters().size());
         assertEquals("第二章", book.chapters().getFirst().title());
         assertTrue(book.chapters().getFirst().content().contains("第二段文字"));
+    }
+
+    @Test
+    void excludesHeadTitleAndPreservesInlineChineseContinuity() {
+        String html = """
+                <html>
+                  <head><title>不应该出现在正文的标题</title><style>p{color:red;}</style></head>
+                  <body>
+                    <h1>第一章 &mdash; 序幕</h1>
+                    <p><span>你</span><span>好</span><ruby>世界<rt>shijie</rt></ruby>。</p>
+                    <p><em>Hello</em> <strong>world</strong>&hellip;</p>
+                    <script>alert(1)</script>
+                  </body>
+                </html>
+                """;
+        EpubBookParser.HtmlText extracted = EpubBookParser.extractHtml(html);
+
+        assertEquals("第一章 — 序幕", extracted.title());
+        assertFalse(extracted.text().contains("不应该出现在正文的标题"));
+        assertFalse(extracted.text().contains("shijie"));
+        assertFalse(extracted.text().contains("alert"));
+        assertTrue(extracted.text().contains("你好世界。"));
+        assertTrue(extracted.text().contains("Hello world…"));
+    }
+
+    @Test
+    void keepsChaptersWhoseXhtmlUsesSelfClosingTags() throws Exception {
+        Path epub = directory.resolve("self-closing.epub");
+        Map<String, String> entries = new LinkedHashMap<>();
+        entries.put("content.opf", """
+                <?xml version="1.0" encoding="UTF-8"?>
+                <package xmlns="http://www.idpf.org/2007/opf" version="3.0">
+                  <manifest>
+                    <item id="c1" href="c1.xhtml" media-type="application/xhtml+xml"/>
+                    <item id="c2" href="c2.xhtml" media-type="application/xhtml+xml"/>
+                  </manifest>
+                  <spine><itemref idref="c1"/><itemref idref="c2"/></spine>
+                </package>
+                """);
+        entries.put("c1.xhtml", """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <head><title/><script src="reader.js"/><style type="text/css"/></head>
+                  <body><h1>第一章</h1><p>第一段文字。</p></body>
+                </html>
+                """);
+        entries.put("c2.xhtml", """
+                <html xmlns="http://www.w3.org/1999/xhtml">
+                  <head><title>第二章</title></head>
+                  <body>
+                    <h1 class="ornament"/><p>开头。</p><script src="a.js"/><p>脚本后。</p><noscript/>
+                    <p>注音<ruby>字<rp/><rt/></ruby>之后。</p><svg/><h2>小节</h2><p>结尾。</p>
+                    <script>var tag = '<script/>';</script>
+                  </body>
+                </html>
+                """);
+        writeZip(epub, entries);
+
+        Book book = new EpubBookParser().parse(epub);
+
+        assertEquals(2, book.chapters().size());
+        assertEquals("第一章", book.chapters().getFirst().title());
+        assertEquals("第一段文字。", book.chapters().getFirst().content());
+        assertEquals(
+                "开头。\n脚本后。\n注音字之后。\n小节\n结尾。",
+                book.chapters().getLast().content().replaceAll("\\s*\\n\\s*", "\n")
+        );
+    }
+
+    @Test
+    void rejectsZipPathTraversalOutsideArchiveRoot() {
+        assertThrows(BookParseException.class, () -> EpubBookParser.normalizeZipPath("../../outside.xhtml"));
     }
 
     private static void writeZip(Path path, Map<String, String> entries) throws Exception {

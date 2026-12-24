@@ -6,15 +6,19 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
   static readonly viewType = 'guaReader.readerView';
 
   private readonly webviews = new Set<vscode.Webview>();
+  private readonly viewDisposables = new Map<vscode.Webview, vscode.Disposable[]>();
   private readonly disposables: vscode.Disposable[] = [];
   private editorPanel: vscode.WebviewPanel | undefined;
 
-  constructor(private readonly service: ReaderService) {
+  constructor(
+    private readonly service: ReaderService,
+    private readonly extensionVersion: string = '0.3.0',
+  ) {
     this.disposables.push(service.onDidChange(() => this.updateAll()));
   }
 
   resolveWebviewView(view: vscode.WebviewView): void {
-    this.attach(view.webview, view.onDidDispose(() => this.webviews.delete(view.webview)));
+    this.attach(view.webview, (listener) => view.onDidDispose(listener));
   }
 
   openEditorView(): void {
@@ -29,9 +33,9 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
       { enableScripts: true, retainContextWhenHidden: true },
     );
     this.editorPanel = panel;
-    this.attach(panel.webview, panel.onDidDispose(() => {
-      this.webviews.delete(panel.webview);
+    this.attach(panel.webview, (listener) => panel.onDidDispose(() => {
       this.editorPanel = undefined;
+      listener();
     }));
   }
 
@@ -39,14 +43,25 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
     for (const disposable of this.disposables) {
       disposable.dispose();
     }
+    for (const attached of this.viewDisposables.values()) {
+      for (const disposable of attached) {
+        disposable.dispose();
+      }
+    }
+    this.viewDisposables.clear();
     this.webviews.clear();
     this.editorPanel?.dispose();
   }
 
-  private attach(webview: vscode.Webview, disposed: vscode.Disposable): void {
+  private attach(
+    webview: vscode.Webview,
+    onDidDispose: (listener: () => void) => vscode.Disposable,
+  ): void {
     webview.options = { enableScripts: true };
     webview.html = html(webview);
     this.webviews.add(webview);
+    const attached: vscode.Disposable[] = [];
+    this.viewDisposables.set(webview, attached);
     const messageDisposable = webview.onDidReceiveMessage((message: unknown) => {
       if (!message || typeof message !== 'object' || !('action' in message)) {
         return;
@@ -62,7 +77,17 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
         void vscode.commands.executeCommand(command);
       }
     });
-    this.disposables.push(disposed, messageDisposable);
+    const disposeDisposable = onDidDispose(() => {
+      this.webviews.delete(webview);
+      const owned = this.viewDisposables.get(webview);
+      this.viewDisposables.delete(webview);
+      if (owned) {
+        for (const disposable of owned) {
+          disposable.dispose();
+        }
+      }
+    });
+    attached.push(messageDisposable, disposeDisposable);
     this.update(webview);
   }
 
@@ -75,7 +100,7 @@ export class ReaderViewProvider implements vscode.WebviewViewProvider, vscode.Di
   private update(webview: vscode.Webview): void {
     const snapshot = this.service.snapshot();
     const appearance = this.service.appearance();
-    void webview.postMessage(payload(snapshot, appearance));
+    void webview.postMessage(payload(snapshot, appearance, this.extensionVersion));
   }
 }
 
@@ -91,7 +116,7 @@ const actionCommands = new Map<string, string>([
   ['settings', 'guaReader.openSettings'],
 ]);
 
-function payload(snapshot: ReaderSnapshot, appearance: ReaderAppearance): object {
+function payload(snapshot: ReaderSnapshot, appearance: ReaderAppearance, version: string): object {
   let transcript: string;
   let session: string;
   let status: string;
@@ -101,7 +126,7 @@ function payload(snapshot: ReaderSnapshot, appearance: ReaderAppearance): object
     status = 'build finished';
   } else if (!snapshot.hasBook) {
     session = '$ gua-reader --open <book.txt|book.epub>';
-    transcript = `GuaReader 0.3.0\n\n${snapshot.content}${snapshot.errorMessage ? `\n\n[ERROR] ${snapshot.errorMessage}` : ''}\n\n$ _`;
+    transcript = `GuaReader ${version}\n\n${snapshot.content}${snapshot.errorMessage ? `\n\n[ERROR] ${snapshot.errorMessage}` : ''}\n\n$ _`;
     status = 'no active book';
   } else {
     session = '$ ./gradlew build';

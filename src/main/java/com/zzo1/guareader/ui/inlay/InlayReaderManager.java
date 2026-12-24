@@ -6,6 +6,9 @@ import com.intellij.openapi.components.Service;
 import com.intellij.openapi.editor.Editor;
 import com.intellij.openapi.editor.EditorFactory;
 import com.intellij.openapi.editor.Inlay;
+import com.intellij.openapi.editor.colors.EditorColorsListener;
+import com.intellij.openapi.editor.colors.EditorColorsManager;
+import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.editor.event.EditorFactoryEvent;
 import com.intellij.openapi.editor.event.EditorFactoryListener;
 import com.intellij.openapi.editor.event.EditorMouseEvent;
@@ -16,6 +19,7 @@ import com.zzo1.guareader.service.ReaderListener;
 import com.zzo1.guareader.service.ReaderProjectService;
 import com.zzo1.guareader.service.ReaderSnapshot;
 import org.jetbrains.annotations.NotNull;
+import org.jetbrains.annotations.Nullable;
 
 import java.awt.Rectangle;
 import java.awt.event.MouseEvent;
@@ -43,6 +47,15 @@ public final class InlayReaderManager implements Disposable {
         this.project = project;
         this.service = ReaderProjectService.getInstance(project);
         service.addListener(listener);
+        ApplicationManager.getApplication().getMessageBus().connect(this).subscribe(
+                EditorColorsManager.TOPIC,
+                new EditorColorsListener() {
+                    @Override
+                    public void globalSchemeChange(@Nullable EditorColorsScheme scheme) {
+                        scheduleStyleRefresh();
+                    }
+                }
+        );
         EditorFactory.getInstance().addEditorFactoryListener(new EditorFactoryListener() {
             @Override
             public void editorReleased(@NotNull EditorFactoryEvent event) {
@@ -65,7 +78,7 @@ public final class InlayReaderManager implements Disposable {
 
         ReaderSnapshot snapshot = service.inlaySnapshot();
         if (!snapshot.hasBook()) {
-            Messages.showInfoMessage(project, "请先在 Terminal+ 工具窗口中导入 TXT 或 EPUB。", "GuaReader");
+            Messages.showInfoMessage(project, "请先在 Terminal+ 中导入 TXT/EPUB，或通过“番茄”打开小说。", "GuaReader");
             return;
         }
         if (snapshot.decoyMode()) {
@@ -102,12 +115,20 @@ public final class InlayReaderManager implements Disposable {
     private void scheduleRefresh() {
         ApplicationManager.getApplication().invokeLater(() -> {
             if (!project.isDisposed()) {
-                refreshAll();
+                refreshAll(false);
             }
         });
     }
 
-    private void refreshAll() {
+    private void scheduleStyleRefresh() {
+        ApplicationManager.getApplication().invokeLater(() -> {
+            if (!project.isDisposed()) {
+                refreshAll(true);
+            }
+        });
+    }
+
+    private void refreshAll(boolean refreshStyle) {
         ReaderSnapshot snapshot = service.inlaySnapshot();
         if (snapshot.decoyMode() || !snapshot.hasBook()) {
             clearAll();
@@ -122,8 +143,18 @@ public final class InlayReaderManager implements Disposable {
                 removeMouseListener(editor);
                 continue;
             }
-            int offset = placement.inlay().getOffset();
-            disposeInlay(placement.inlay());
+            Inlay<?> inlay = placement.inlay();
+            if (inlay.isValid()) {
+                if (refreshStyle) {
+                    placement.renderer().refreshStyle(inlay.getOffset());
+                }
+                placement.renderer().updateSnapshot(snapshot);
+                inlay.update();
+                refreshed.put(editor, placement);
+                continue;
+            }
+            int offset = inlay.getOffset();
+            disposeInlay(inlay);
             Placement replacement = createPlacement(editor, offset, snapshot);
             if (replacement != null) {
                 refreshed.put(editor, replacement);

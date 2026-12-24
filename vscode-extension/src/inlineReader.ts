@@ -19,6 +19,7 @@ import { ReaderService } from './readerService';
 
 type InlineLayoutMode = 'trailingDecoration' | 'temporaryBlankLines';
 const INLINE_MODE_STATE_KEY = 'guaReader.inlineLayoutMode.v1';
+const DOCUMENT_CHANGE_REFRESH_DEBOUNCE_MS = 80;
 
 interface TemporaryBlock {
   startLine: number;
@@ -60,6 +61,8 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
   private readonly disposables: vscode.Disposable[] = [];
   private readonly commentThemeStyle: CommentThemeStyleProvider;
   private preferredMode: InlineLayoutMode | undefined;
+  private documentChangeTimer: ReturnType<typeof setTimeout> | undefined;
+  private pendingRefreshUris = new Map<string, vscode.Uri>();
   private disposed = false;
 
   constructor(
@@ -264,6 +267,11 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
       return;
     }
     this.disposed = true;
+    if (this.documentChangeTimer !== undefined) {
+      clearTimeout(this.documentChangeTimer);
+      this.documentChangeTimer = undefined;
+    }
+    this.pendingRefreshUris.clear();
     for (const editor of vscode.window.visibleTextEditors) {
       editor.setDecorations(this.decorationType, []);
       editor.setDecorations(this.controlBackgroundDecorationType, []);
@@ -284,6 +292,19 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
     if (!snapshot.hasBook || snapshot.decoyMode) {
       await this.closeAll(false);
       return;
+    }
+    const desiredLines = this.service.appearance().linesPerPage;
+    for (const [key, placement] of [...this.placements.entries()]) {
+      const block = placement.temporaryBlock;
+      if (placement.mode === 'temporaryBlankLines'
+        && block
+        && !block.compromised
+        && block.contentLineCapacity !== desiredLines) {
+        const document = vscode.workspace.textDocuments.find((candidate) => candidate.uri.toString() === key);
+        if (document && await this.removePlacement(key, false)) {
+          await this.openPlacement(document, placement.anchor, 'temporaryBlankLines');
+        }
+      }
     }
     this.refreshAll();
   }
@@ -326,7 +347,12 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
     const color = appearance.followTheme
       ? detectedStyle?.color ?? new vscode.ThemeColor('editorCodeLens.foreground')
       : appearance.foreground;
-    const layout = layoutForPlacement(editor.document, placement, snapshot.content.split('\n'));
+    const layout = layoutForPlacement(
+      editor.document,
+      placement,
+      snapshot.content.split('\n'),
+      editorTabSize(editor.document, editor),
+    );
     const options = layout.map((item): vscode.DecorationOptions => {
       const source = editor.document.lineAt(item.line).text;
       const end = source.length;
@@ -491,6 +517,7 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
     const originalAnchor = placement.anchor;
     let anchorShift = 0;
     let blockShift = 0;
+    let needsRefresh = false;
     const block = placement.temporaryBlock;
     const originalBlockStart = block?.startLine ?? 0;
     const originalBlockEnd = block ? block.startLine + block.lineCount - 1 : -1;
@@ -498,12 +525,26 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
       const lineDelta = newlineCount(change.text) - (change.range.end.line - change.range.start.line);
       if (change.range.end.line < originalAnchor) {
         anchorShift += lineDelta;
+        if (lineDelta !== 0) {
+          needsRefresh = true;
+        }
+      } else if (change.range.start.line === originalAnchor) {
+        needsRefresh = true;
       }
       if (block) {
         if (change.range.end.line < originalBlockStart) {
           blockShift += lineDelta;
+          if (lineDelta !== 0) {
+            needsRefresh = true;
+          }
         } else if (change.range.start.line <= originalBlockEnd) {
           block.compromised = true;
+          needsRefresh = true;
+        }
+      } else {
+        const trailingWindowEnd = originalAnchor + this.service.appearance().linesPerPage + 12;
+        if (change.range.start.line <= trailingWindowEnd) {
+          needsRefresh = true;
         }
       }
     }
@@ -511,9 +552,30 @@ export class InlineReader implements vscode.CodeLensProvider, vscode.InlayHintsP
     if (block) {
       block.startLine = Math.max(0, block.startLine + blockShift);
     }
-    this.renderVisibleDocument(event.document.uri);
-    this.codeLensEmitter.fire();
-    this.inlayHintEmitter.fire();
+    if (!needsRefresh) {
+      return;
+    }
+    this.scheduleDocumentChangeRefresh(event.document.uri);
+  }
+
+  private scheduleDocumentChangeRefresh(uri: vscode.Uri): void {
+    this.pendingRefreshUris.set(uri.toString(), uri);
+    if (this.documentChangeTimer !== undefined) {
+      clearTimeout(this.documentChangeTimer);
+    }
+    this.documentChangeTimer = setTimeout(() => {
+      this.documentChangeTimer = undefined;
+      if (this.disposed) {
+        return;
+      }
+      const uris = [...this.pendingRefreshUris.values()];
+      this.pendingRefreshUris.clear();
+      for (const target of uris) {
+        this.renderVisibleDocument(target);
+      }
+      this.codeLensEmitter.fire();
+      this.inlayHintEmitter.fire();
+    }, DOCUMENT_CHANGE_REFRESH_DEBOUNCE_MS);
   }
 
   private clearDecorationsForUri(uri: vscode.Uri): void {
@@ -546,6 +608,7 @@ function layoutForPlacement(
   document: vscode.TextDocument,
   placement: InlinePlacement,
   contentLines: readonly string[],
+  tabSize: number = editorTabSize(document),
 ): readonly InlineLayoutLine[] {
   const block = placement.temporaryBlock;
   if (placement.mode === 'temporaryBlankLines' && block) {
@@ -563,13 +626,14 @@ function layoutForPlacement(
       }))
       .filter((item) => item.line >= 0 && item.line < document.lineCount);
   }
-  return layoutForDocument(document, placement.anchor, contentLines);
+  return layoutForDocument(document, placement.anchor, contentLines, tabSize);
 }
 
 function layoutForDocument(
   document: vscode.TextDocument,
   requestedAnchor: number,
   contentLines: readonly string[],
+  tabSize: number,
 ): readonly InlineLayoutLine[] {
   const anchor = Math.min(Math.max(0, requestedAnchor), document.lineCount - 1);
   const lastLine = Math.min(document.lineCount - 1, anchor + contentLines.length + 10);
@@ -577,15 +641,19 @@ function layoutForDocument(
   for (let line = anchor; line <= lastLine; line += 1) {
     sourceLines.push(document.lineAt(line).text);
   }
-  const tabSize = editorTabSize(document);
   return layoutInlineContent(sourceLines, 0, contentLines, tabSize)
     .map((item) => ({ ...item, line: item.line + anchor }));
 }
 
-function editorTabSize(document: vscode.TextDocument): number {
-  const configuredTabSize = vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()
-    ? vscode.window.activeTextEditor.options.tabSize
-    : 4;
+function editorTabSize(document: vscode.TextDocument, preferredEditor?: vscode.TextEditor): number {
+  const editor = preferredEditor
+    ?? vscode.window.visibleTextEditors.find(
+      (candidate) => candidate.document.uri.toString() === document.uri.toString(),
+    )
+    ?? (vscode.window.activeTextEditor?.document.uri.toString() === document.uri.toString()
+      ? vscode.window.activeTextEditor
+      : undefined);
+  const configuredTabSize = editor?.options.tabSize;
   return typeof configuredTabSize === 'number' ? configuredTabSize : 4;
 }
 

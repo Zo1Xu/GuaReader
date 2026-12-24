@@ -7,7 +7,7 @@ plugins {
 }
 
 group = "com.zzo1.guareader"
-version = "0.3.0"
+version = "0.4.0"
 
 repositories {
     mavenCentral()
@@ -17,6 +17,13 @@ repositories {
 }
 
 dependencies {
+    // WOFF2 decoding for native Swing and Inlay rendering (AGPL-3.0).
+    implementation("com.itextpdf:io:9.8.0") {
+        exclude(group = "org.slf4j", module = "slf4j-api")
+        exclude(group = "com.fasterxml.jackson.core")
+        exclude(group = "com.fasterxml.jackson")
+    }
+    implementation("org.jsoup:jsoup:1.21.2")
     intellijPlatform {
         intellijIdeaCommunity("2024.3")
         testFramework(TestFrameworkType.Platform)
@@ -48,6 +55,10 @@ intellijPlatform {
 }
 
 tasks {
+    processResources {
+        from("LICENSE") { into("META-INF/licenses") }
+        from("THIRD_PARTY_NOTICES.md") { into("META-INF") }
+    }
     withType<JavaCompile>().configureEach {
         options.release = 21
         options.encoding = "UTF-8"
