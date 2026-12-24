@@ -11,7 +11,7 @@ export async function activate(context: vscode.ExtensionContext): Promise<void> 
   await service.initialize();
   const extensionVersion = typeof context.extension.packageJSON?.version === 'string'
     ? context.extension.packageJSON.version
-    : '0.3.0';
+    : '0.4.0';
   const viewProvider = new ReaderViewProvider(service, extensionVersion);
   const inlineReader = new InlineReader(service, context.globalState);
   activeInlineReader = inlineReader;
