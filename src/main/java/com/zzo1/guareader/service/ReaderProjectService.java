@@ -1,11 +1,15 @@
 package com.zzo1.guareader.service;
 
+import com.intellij.openapi.Disposable;
+import com.intellij.openapi.application.Application;
+import com.intellij.openapi.application.ApplicationManager;
 import com.intellij.openapi.components.PersistentStateComponentWithModificationTracker;
 import com.intellij.openapi.components.Service;
 import com.intellij.openapi.components.State;
 import com.intellij.openapi.components.Storage;
 import com.intellij.openapi.components.StoragePathMacros;
 import com.intellij.openapi.project.Project;
+import com.intellij.util.concurrency.AppExecutorUtil;
 import com.intellij.util.xmlb.XmlSerializerUtil;
 import com.zzo1.guareader.model.Book;
 import com.zzo1.guareader.model.BookPage;
@@ -22,21 +26,30 @@ import java.util.Comparator;
 import java.util.List;
 import java.util.Objects;
 import java.util.concurrent.CopyOnWriteArrayList;
+import java.util.concurrent.ScheduledFuture;
+import java.util.concurrent.TimeUnit;
 import java.util.concurrent.atomic.AtomicLong;
 
 @Service(Service.Level.PROJECT)
 @State(name = "GuaReaderProjectState", storages = @Storage(StoragePathMacros.WORKSPACE_FILE))
-public final class ReaderProjectService implements PersistentStateComponentWithModificationTracker<ReaderProjectService.ReaderState> {
+public final class ReaderProjectService implements PersistentStateComponentWithModificationTracker<ReaderProjectService.ReaderState>, Disposable {
+    private static final long SAVE_DEBOUNCE_MILLIS = 1_500L;
+
     private final Project project;
     private final BookParserRegistry parserRegistry = new BookParserRegistry();
     private final CopyOnWriteArrayList<ReaderListener> listeners = new CopyOnWriteArrayList<>();
     private final AtomicLong stateModificationCount = new AtomicLong();
+    private final Object stateLock = new Object();
 
     private ReaderState state = new ReaderState();
     private Book activeBook;
     private List<BookPage> pages = List.of();
     private String loadError;
     private boolean decoyMode;
+    private long contentRevision;
+    private String localLoadInFlightId;
+    private ScheduledFuture<?> pendingSave;
+    private volatile boolean disposed;
 
     public ReaderProjectService(Project project) {
         this.project = project;
@@ -48,7 +61,9 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     @Override
     public @NotNull ReaderState getState() {
-        return state;
+        synchronized (stateLock) {
+            return state;
+        }
     }
 
     @Override
@@ -58,124 +73,205 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     @Override
     public void loadState(@NotNull ReaderState loaded) {
-        ReaderState sanitized = new ReaderState();
-        XmlSerializerUtil.copyBean(loaded, sanitized);
-        sanitized.pageSize = Math.clamp(sanitized.pageSize, BookPaginator.MIN_PAGE_SIZE, BookPaginator.MAX_PAGE_SIZE);
-        sanitized.fontSize = Math.clamp(sanitized.fontSize, 9, 36);
-        sanitized.inlayMaxLines = Math.clamp(sanitized.inlayMaxLines, 1, 8);
-        sanitized.inlayMinCharsPerLine = Math.clamp(sanitized.inlayMinCharsPerLine, 8, 120);
-        sanitized.inlayMaxCharsPerLine = Math.clamp(
-                sanitized.inlayMaxCharsPerLine,
-                sanitized.inlayMinCharsPerLine,
-                120
-        );
-        if (sanitized.books == null) {
-            sanitized.books = new ArrayList<>();
+        synchronized (stateLock) {
+            ReaderState sanitized = new ReaderState();
+            XmlSerializerUtil.copyBean(loaded, sanitized);
+            sanitized.activeBookId = Objects.requireNonNullElse(sanitized.activeBookId, "");
+            sanitized.fontFamily = Objects.requireNonNullElse(sanitized.fontFamily, "JetBrains Mono");
+            sanitized.foregroundHex = Objects.requireNonNullElse(sanitized.foregroundHex, "#A9B7C6");
+            sanitized.backgroundHex = Objects.requireNonNullElse(sanitized.backgroundHex, "#1E1F22");
+            sanitized.pageSize = Math.clamp(sanitized.pageSize, BookPaginator.MIN_PAGE_SIZE, BookPaginator.MAX_PAGE_SIZE);
+            sanitized.fontSize = Math.clamp(sanitized.fontSize, 9, 36);
+            sanitized.inlayMaxLines = Math.clamp(sanitized.inlayMaxLines, 1, 8);
+            sanitized.inlayMinCharsPerLine = Math.clamp(sanitized.inlayMinCharsPerLine, 8, 120);
+            sanitized.inlayMaxCharsPerLine = Math.clamp(
+                    sanitized.inlayMaxCharsPerLine,
+                    sanitized.inlayMinCharsPerLine,
+                    120
+            );
+            ArrayList<BookEntry> sanitizedBooks = new ArrayList<>();
+            if (sanitized.books != null) {
+                for (BookEntry raw : sanitized.books) {
+                    if (raw == null) {
+                        continue;
+                    }
+                    raw.id = Objects.requireNonNullElse(raw.id, "");
+                    raw.title = Objects.requireNonNullElse(raw.title, "");
+                    raw.sourcePath = Objects.requireNonNullElse(raw.sourcePath, "");
+                    raw.pageIndex = Math.max(0, raw.pageIndex);
+                    raw.inlayPageIndex = Math.max(0, raw.inlayPageIndex);
+                    sanitizedBooks.add(raw);
+                }
+            }
+            sanitized.books = sanitizedBooks;
+            state = sanitized;
+            localLoadInFlightId = null;
+            contentRevision++;
+            activeBook = null;
+            pages = List.of();
+            loadError = null;
         }
-        state = sanitized;
-        activeBook = null;
-        pages = List.of();
-        loadError = null;
     }
 
-    public synchronized Book importBook(Path path) throws BookParseException {
+    public Book importBook(Path path) throws BookParseException {
         Book parsed = parserRegistry.parse(path);
         activate(parsed);
         return parsed;
     }
 
-    public synchronized void activate(Book book) {
-        BookEntry entry = findEntry(book.id());
-        if (entry == null) {
-            entry = new BookEntry();
-            entry.id = book.id();
-            entry.pageIndex = 0;
-            entry.sharedPaginationMigrated = true;
-            state.books.add(entry);
+    public void activate(Book book) {
+        synchronized (stateLock) {
+            localLoadInFlightId = null;
+            contentRevision++;
+            BookEntry entry = findEntry(book.id());
+            if (entry == null) {
+                entry = new BookEntry();
+                entry.id = book.id();
+                entry.pageIndex = 0;
+                entry.sharedPaginationMigrated = true;
+                state.books.add(entry);
+            }
+            entry.title = book.title();
+            entry.sourcePath = book.sourcePath().toString();
+            entry.lastOpenedEpochMilli = System.currentTimeMillis();
+            state.activeBookId = book.id();
+            activeBook = book;
+            initializeSharedPages(book, entry);
+            loadError = null;
+            markStateChangedLocked(true);
         }
-        entry.title = book.title();
-        entry.sourcePath = book.sourcePath().toString();
-        entry.lastOpenedEpochMilli = System.currentTimeMillis();
-        state.activeBookId = book.id();
-        activeBook = book;
-        initializeSharedPages(book, entry);
-        loadError = null;
-        markStateChanged();
         fireChanged();
     }
 
-    public synchronized boolean activateById(String id) {
-        BookEntry entry = findEntry(id);
-        if (entry == null || entry.sourcePath == null || entry.sourcePath.isBlank()) {
-            return false;
+    public boolean activateById(String id) {
+        LocalLoadTask asyncLocalTask = null;
+        String syncSourcePath = null;
+        String syncTitle = null;
+
+        synchronized (stateLock) {
+            BookEntry entry = findEntry(id);
+            if (entry == null || entry.sourcePath == null || entry.sourcePath.isBlank()) {
+                return false;
+            }
+            if (shouldLoadLocalAsync()) {
+                activeBook = null;
+                pages = List.of();
+                state.activeBookId = id;
+                contentRevision++;
+                markStateChangedLocked(false);
+                asyncLocalTask = prepareLocalLoadLocked(entry);
+            } else {
+                syncSourcePath = entry.sourcePath;
+                syncTitle = Objects.requireNonNullElse(entry.title, "未命名");
+            }
+        }
+
+        if (asyncLocalTask != null) {
+            fireChanged();
+            launchLocalLoad(asyncLocalTask);
+            return true;
         }
         try {
-            Book parsed = parserRegistry.parse(Path.of(entry.sourcePath));
-            state.activeBookId = id;
+            Book parsed = parserRegistry.parse(Path.of(syncSourcePath));
             activate(parsed);
             return true;
         } catch (Exception exception) {
-            loadError = "无法重新打开《" + Objects.requireNonNullElse(entry.title, "未命名") + "》：" + exception.getMessage();
+            synchronized (stateLock) {
+                loadError = "无法重新打开《" + syncTitle + "》：" + exception.getMessage();
+            }
             fireChanged();
             return false;
         }
     }
 
-    public synchronized void nextPage() {
-        ensureActiveLoaded();
-        BookEntry entry = activeEntry();
-        if (entry != null && entry.pageIndex < pages.size() - 1) {
-            setSharedPageIndex(entry, entry.pageIndex + 1);
-            markStateChanged();
+    public void nextPage() {
+        boolean changed = false;
+        PendingLoad pendingLoad;
+        synchronized (stateLock) {
+            pendingLoad = ensureActiveLoadedLocked();
+            BookEntry entry = activeEntry();
+            if (entry != null && entry.pageIndex < pages.size() - 1) {
+                setSharedPageIndex(entry, entry.pageIndex + 1);
+                markStateChangedLocked(false);
+                changed = true;
+            }
+        }
+        dispatchPendingLoad(pendingLoad);
+        if (changed) {
             fireChanged();
         }
     }
 
-    public synchronized void previousPage() {
-        ensureActiveLoaded();
-        BookEntry entry = activeEntry();
-        if (entry != null && entry.pageIndex > 0) {
-            setSharedPageIndex(entry, entry.pageIndex - 1);
-            markStateChanged();
+    public void previousPage() {
+        boolean changed = false;
+        PendingLoad pendingLoad;
+        synchronized (stateLock) {
+            pendingLoad = ensureActiveLoadedLocked();
+            BookEntry entry = activeEntry();
+            if (entry != null && !pages.isEmpty() && entry.pageIndex > 0) {
+                setSharedPageIndex(entry, entry.pageIndex - 1);
+                markStateChangedLocked(false);
+                changed = true;
+            }
+        }
+        dispatchPendingLoad(pendingLoad);
+        if (changed) {
             fireChanged();
         }
     }
 
-    public synchronized boolean goToPage(int pageNumber) {
-        ensureActiveLoaded();
-        BookEntry entry = activeEntry();
-        if (entry == null || pageNumber < 1 || pageNumber > pages.size()) {
-            return false;
+    public boolean goToPage(int pageNumber) {
+        boolean changed = false;
+        boolean valid;
+        PendingLoad pendingLoad;
+        synchronized (stateLock) {
+            pendingLoad = ensureActiveLoadedLocked();
+            BookEntry entry = activeEntry();
+            if (entry == null || pageNumber < 1 || pageNumber > pages.size()) {
+                valid = false;
+            } else {
+                valid = true;
+                int pageIndex = pageNumber - 1;
+                if (entry.pageIndex != pageIndex) {
+                    setSharedPageIndex(entry, pageIndex);
+                    markStateChangedLocked(false);
+                    changed = true;
+                }
+            }
         }
-        int pageIndex = pageNumber - 1;
-        if (entry.pageIndex != pageIndex) {
-            setSharedPageIndex(entry, pageIndex);
-            markStateChanged();
+        dispatchPendingLoad(pendingLoad);
+        if (changed) {
             fireChanged();
         }
-        return true;
+        return valid;
     }
 
-    public synchronized void nextInlayPage() {
+    public void nextInlayPage() {
         nextPage();
     }
 
-    public synchronized void previousInlayPage() {
+    public void previousInlayPage() {
         previousPage();
     }
 
-    public synchronized ReaderSnapshot snapshot() {
-        ensureActiveLoaded();
-        if (activeBook == null || pages.isEmpty()) {
-            return ReaderSnapshot.empty(loadError, decoyMode);
+    public ReaderSnapshot snapshot() {
+        ReaderSnapshot result;
+        PendingLoad pendingLoad;
+        synchronized (stateLock) {
+            pendingLoad = ensureActiveLoadedLocked();
+            if (activeBook == null || pages.isEmpty()) {
+                result = ReaderSnapshot.empty(loadError, decoyMode);
+            } else {
+                BookEntry entry = activeEntry();
+                int pageIndex = entry == null ? 0 : Math.clamp(entry.pageIndex, 0, pages.size() - 1);
+                result = snapshotFrom(pages, pageIndex);
+            }
         }
-
-        BookEntry entry = activeEntry();
-        int pageIndex = entry == null ? 0 : Math.clamp(entry.pageIndex, 0, pages.size() - 1);
-        return snapshotFrom(pages, pageIndex);
+        dispatchPendingLoad(pendingLoad);
+        return result;
     }
 
-    public synchronized ReaderSnapshot inlaySnapshot() {
+    public ReaderSnapshot inlaySnapshot() {
         return snapshot();
     }
 
@@ -195,65 +291,77 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         );
     }
 
-    public synchronized List<LibraryItem> library() {
-        return state.books.stream()
-                .filter(item -> item.id != null && item.sourcePath != null)
-                .sorted(Comparator.comparingLong((BookEntry item) -> item.lastOpenedEpochMilli).reversed())
-                .map(item -> new LibraryItem(item.id, Objects.requireNonNullElse(item.title, "未命名"), item.sourcePath, item.pageIndex))
-                .toList();
-    }
-
-    public synchronized ReaderAppearance appearance() {
-        return new ReaderAppearance(
-                state.followIdeTheme,
-                state.fontFamily,
-                state.fontSize,
-                state.foregroundHex,
-                state.backgroundHex,
-                state.bold,
-                state.italic,
-                state.inlayMaxLines,
-                state.inlayMinCharsPerLine,
-                state.inlayMaxCharsPerLine
-        );
-    }
-
-    public synchronized void applySettings(ReaderAppearance appearance) {
-        ensureActiveLoaded();
-        BookEntry entry = activeEntry();
-        BookPage currentPage = entry == null || pages.isEmpty()
-                ? null
-                : pages.get(Math.clamp(entry.pageIndex, 0, pages.size() - 1));
-
-        state.followIdeTheme = appearance.followIdeTheme();
-        state.fontFamily = appearance.fontFamily();
-        state.fontSize = appearance.fontSize();
-        state.foregroundHex = appearance.foregroundHex();
-        state.backgroundHex = appearance.backgroundHex();
-        state.bold = appearance.bold();
-        state.italic = appearance.italic();
-        state.inlayMaxLines = appearance.inlayMaxLines();
-        state.inlayMinCharsPerLine = appearance.inlayMinCharsPerLine();
-        state.inlayMaxCharsPerLine = appearance.inlayMaxCharsPerLine();
-
-        if (activeBook != null) {
-            pages = paginateShared(activeBook);
-            if (entry != null) {
-                int newIndex = currentPage == null ? 0 : matchingPageIndex(pages, currentPage);
-                setSharedPageIndex(entry, newIndex);
-            }
+    public List<LibraryItem> library() {
+        synchronized (stateLock) {
+            return state.books.stream()
+                    .filter(item -> item.id != null && !item.id.isBlank() && item.sourcePath != null)
+                    .sorted(Comparator.comparingLong((BookEntry item) -> item.lastOpenedEpochMilli).reversed())
+                    .map(item -> new LibraryItem(item.id, Objects.requireNonNullElse(item.title, "未命名"), item.sourcePath, item.pageIndex))
+                    .toList();
         }
-        markStateChanged();
+    }
+
+    public ReaderAppearance appearance() {
+        synchronized (stateLock) {
+            return new ReaderAppearance(
+                    state.followIdeTheme,
+                    state.fontFamily,
+                    state.fontSize,
+                    state.foregroundHex,
+                    state.backgroundHex,
+                    state.bold,
+                    state.italic,
+                    state.inlayMaxLines,
+                    state.inlayMinCharsPerLine,
+                    state.inlayMaxCharsPerLine
+            );
+        }
+    }
+
+    public void applySettings(ReaderAppearance appearance) {
+        PendingLoad pendingLoad;
+        synchronized (stateLock) {
+            pendingLoad = ensureActiveLoadedLocked();
+            BookEntry entry = activeEntry();
+            BookPage currentPage = entry == null || pages.isEmpty()
+                    ? null
+                    : pages.get(Math.clamp(entry.pageIndex, 0, pages.size() - 1));
+
+            state.followIdeTheme = appearance.followIdeTheme();
+            state.fontFamily = appearance.fontFamily();
+            state.fontSize = appearance.fontSize();
+            state.foregroundHex = appearance.foregroundHex();
+            state.backgroundHex = appearance.backgroundHex();
+            state.bold = appearance.bold();
+            state.italic = appearance.italic();
+            state.inlayMaxLines = appearance.inlayMaxLines();
+            state.inlayMinCharsPerLine = appearance.inlayMinCharsPerLine();
+            state.inlayMaxCharsPerLine = appearance.inlayMaxCharsPerLine();
+
+            if (activeBook != null) {
+                pages = paginateShared(activeBook);
+                if (entry != null) {
+                    int newIndex = currentPage == null ? 0 : matchingPageIndex(pages, currentPage);
+                    setSharedPageIndex(entry, newIndex);
+                }
+            }
+            markStateChangedLocked(true);
+        }
+        dispatchPendingLoad(pendingLoad);
         fireChanged();
     }
 
-    public synchronized void toggleDecoyMode() {
-        decoyMode = !decoyMode;
+    public void toggleDecoyMode() {
+        synchronized (stateLock) {
+            decoyMode = !decoyMode;
+        }
         fireChanged();
     }
 
-    public synchronized boolean isDecoyMode() {
-        return decoyMode;
+    public boolean isDecoyMode() {
+        synchronized (stateLock) {
+            return decoyMode;
+        }
     }
 
     public void addListener(ReaderListener listener) {
@@ -264,22 +372,131 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         listeners.remove(listener);
     }
 
-    private void ensureActiveLoaded() {
+    @Override
+    public void dispose() {
+        synchronized (stateLock) {
+            disposed = true;
+            if (pendingSave != null) {
+                pendingSave.cancel(false);
+                pendingSave = null;
+            }
+        }
+    }
+
+    private @Nullable PendingLoad ensureActiveLoadedLocked() {
         if (activeBook != null || state.activeBookId == null || state.activeBookId.isBlank()) {
-            return;
+            return null;
         }
         BookEntry entry = activeEntry();
         if (entry == null || entry.sourcePath == null || entry.sourcePath.isBlank()) {
-            return;
+            return null;
+        }
+        if (shouldLoadLocalAsync()) {
+            if (entry.id.equals(localLoadInFlightId)) {
+                return null;
+            }
+            return new PendingLoad(prepareLocalLoadLocked(entry));
         }
         try {
             activeBook = parserRegistry.parse(Path.of(entry.sourcePath));
             initializeSharedPages(activeBook, entry);
             loadError = null;
-            markStateChanged();
+            markStateChangedLocked(false);
         } catch (Exception exception) {
             loadError = "源文件不可用：" + exception.getMessage();
         }
+        return null;
+    }
+
+    private LocalLoadTask prepareLocalLoadLocked(BookEntry entry) {
+        localLoadInFlightId = entry.id;
+        String title = Objects.requireNonNullElse(entry.title, "未命名");
+        loadError = "正在加载《" + title + "》…";
+        return new LocalLoadTask(
+                entry.id,
+                title,
+                Path.of(entry.sourcePath),
+                contentRevision,
+                state.inlayMinCharsPerLine,
+                state.inlayMaxCharsPerLine,
+                state.inlayMaxLines
+        );
+    }
+
+    private void dispatchPendingLoad(@Nullable PendingLoad pendingLoad) {
+        if (pendingLoad == null || disposed) {
+            return;
+        }
+        if (pendingLoad.localLoad() != null) {
+            launchLocalLoad(pendingLoad.localLoad());
+        }
+    }
+
+    private void launchLocalLoad(LocalLoadTask task) {
+        if (disposed || (project != null && project.isDisposed())) {
+            return;
+        }
+        AppExecutorUtil.getAppExecutorService().execute(() -> {
+            try {
+                Book parsed = parserRegistry.parse(task.sourcePath());
+                List<BookPage> prePaginated = InlayPaginator.paginate(
+                        parsed,
+                        task.minChars(),
+                        task.maxChars(),
+                        task.maxLines()
+                );
+                boolean updated = false;
+                synchronized (stateLock) {
+                    if (task.entryId().equals(localLoadInFlightId)) {
+                        localLoadInFlightId = null;
+                    }
+                    if (!disposed
+                            && (project == null || !project.isDisposed())
+                            && contentRevision == task.revision()
+                            && task.entryId().equals(state.activeBookId)) {
+                        BookEntry entry = findEntry(task.entryId());
+                        if (entry != null) {
+                            activeBook = parsed;
+                            boolean paginationUnchanged = state.inlayMinCharsPerLine == task.minChars()
+                                    && state.inlayMaxCharsPerLine == task.maxChars()
+                                    && state.inlayMaxLines == task.maxLines();
+                            initializeSharedPages(parsed, entry, paginationUnchanged ? prePaginated : null);
+                            loadError = null;
+                            markStateChangedLocked(false);
+                            updated = true;
+                        }
+                    }
+                }
+                if (updated) {
+                    fireChanged();
+                }
+            } catch (Exception exception) {
+                boolean updated = false;
+                synchronized (stateLock) {
+                    if (task.entryId().equals(localLoadInFlightId)) {
+                        localLoadInFlightId = null;
+                    }
+                    if (!disposed
+                            && (project == null || !project.isDisposed())
+                            && contentRevision == task.revision()
+                            && task.entryId().equals(state.activeBookId)) {
+                        loadError = "源文件不可用：" + exception.getMessage();
+                        updated = true;
+                    }
+                }
+                if (updated) {
+                    fireChanged();
+                }
+            }
+        });
+    }
+
+    private boolean shouldLoadLocalAsync() {
+        if (project == null) {
+            return false;
+        }
+        Application app = ApplicationManager.getApplication();
+        return app != null && app.isDispatchThread();
     }
 
     private @Nullable BookEntry activeEntry() {
@@ -303,7 +520,11 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
     }
 
     private void initializeSharedPages(Book book, BookEntry entry) {
-        pages = paginateShared(book);
+        initializeSharedPages(book, entry, null);
+    }
+
+    private void initializeSharedPages(Book book, BookEntry entry, @Nullable List<BookPage> precomputed) {
+        pages = precomputed != null ? precomputed : paginateShared(book);
         int sharedIndex;
         if (entry.sharedPaginationMigrated) {
             sharedIndex = Math.clamp(entry.pageIndex, 0, pages.size() - 1);
@@ -324,6 +545,10 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     private void setSharedPageIndex(BookEntry entry, int requestedIndex) {
         int index = pages.isEmpty() ? 0 : Math.clamp(requestedIndex, 0, pages.size() - 1);
+        if (entry.pageIndex != index) {
+            contentRevision++;
+            loadError = null;
+        }
         entry.pageIndex = index;
         // Retained for backward-compatible XML state. Both fields now always represent the same shared page.
         entry.inlayPageIndex = index;
@@ -353,17 +578,48 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         return nearest;
     }
 
-    private void markStateChanged() {
+    private void markStateChangedLocked(boolean immediateSave) {
         stateModificationCount.incrementAndGet();
-        if (project != null && !project.isDisposed()) {
-            project.scheduleSave();
+        if (project == null || disposed || project.isDisposed()) {
+            return;
         }
+        if (pendingSave != null) {
+            pendingSave.cancel(false);
+            pendingSave = null;
+        }
+        if (immediateSave) {
+            project.scheduleSave();
+            return;
+        }
+        pendingSave = AppExecutorUtil.getAppScheduledExecutorService().schedule(() -> {
+            synchronized (stateLock) {
+                pendingSave = null;
+                if (disposed || project.isDisposed()) {
+                    return;
+                }
+            }
+            project.scheduleSave();
+        }, SAVE_DEBOUNCE_MILLIS, TimeUnit.MILLISECONDS);
     }
 
     private void fireChanged() {
         for (ReaderListener listener : listeners) {
             listener.readerChanged();
         }
+    }
+
+    private record LocalLoadTask(
+            String entryId,
+            String title,
+            Path sourcePath,
+            long revision,
+            int minChars,
+            int maxChars,
+            int maxLines
+    ) {
+    }
+
+    private record PendingLoad(@Nullable LocalLoadTask localLoad) {
     }
 
     public static final class ReaderState {

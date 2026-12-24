@@ -8,6 +8,11 @@ import org.junit.jupiter.api.Test;
 
 import java.nio.file.Path;
 import java.util.List;
+import java.util.concurrent.CountDownLatch;
+import java.util.concurrent.ExecutorService;
+import java.util.concurrent.Executors;
+import java.util.concurrent.Future;
+import java.util.concurrent.TimeUnit;
 
 import static org.junit.jupiter.api.Assertions.assertEquals;
 import static org.junit.jupiter.api.Assertions.assertFalse;
@@ -97,6 +102,53 @@ class ReaderProjectServiceTest {
         service.nextPage();
 
         assertTrue(service.getStateModificationCount() > afterActivation);
+    }
+
+    @Test
+    void sanitizesNullFieldsInLoadedStateWithoutThrowing() {
+        ReaderProjectService.ReaderState loaded = new ReaderProjectService.ReaderState();
+        loaded.activeBookId = null;
+        ReaderProjectService.BookEntry broken = new ReaderProjectService.BookEntry();
+        broken.id = "broken";
+        broken.title = null;
+        broken.sourcePath = "missing.txt";
+        broken.pageIndex = -10;
+        loaded.books.add(broken);
+
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.loadState(loaded);
+
+        assertFalse(service.snapshot().hasBook());
+        assertFalse(service.activateById("broken"));
+        assertEquals(0, service.getState().books.getFirst().pageIndex);
+    }
+
+    @Test
+    void notifiesListenersOutsideStateLockToPreventDeadlocks() throws Exception {
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.activate(sampleBook());
+
+        ExecutorService probe = Executors.newSingleThreadExecutor();
+        CountDownLatch insideListener = new CountDownLatch(1);
+        CountDownLatch probeSucceeded = new CountDownLatch(1);
+        try {
+            service.addListener(() -> {
+                insideListener.countDown();
+                Future<ReaderSnapshot> otherThreadRead = probe.submit(service::snapshot);
+                try {
+                    otherThreadRead.get(3, TimeUnit.SECONDS);
+                    probeSucceeded.countDown();
+                } catch (Exception ignored) {
+                }
+            });
+
+            service.nextPage();
+
+            assertTrue(insideListener.await(3, TimeUnit.SECONDS));
+            assertTrue(probeSucceeded.await(3, TimeUnit.SECONDS), "Listener must not run while holding ReaderProjectService lock");
+        } finally {
+            probe.shutdownNow();
+        }
     }
 
     private static Book sampleBook() {
