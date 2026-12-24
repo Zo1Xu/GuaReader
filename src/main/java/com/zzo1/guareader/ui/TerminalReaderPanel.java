@@ -8,6 +8,8 @@ import com.intellij.openapi.editor.colors.EditorColorsScheme;
 import com.intellij.openapi.fileEditor.FileEditorManager;
 import com.intellij.openapi.options.ShowSettingsUtil;
 import com.intellij.openapi.project.Project;
+import com.intellij.openapi.ui.Messages;
+import com.intellij.openapi.ui.popup.JBPopupFactory;
 import com.intellij.openapi.wm.ToolWindow;
 import com.intellij.openapi.wm.ToolWindowManager;
 import com.intellij.openapi.wm.ToolWindowType;
@@ -19,6 +21,8 @@ import com.intellij.ui.components.JBScrollPane;
 import com.intellij.ui.components.JBTextArea;
 import com.intellij.ui.components.JBTextField;
 import com.intellij.util.ui.JBUI;
+import com.zzo1.guareader.service.ChapterAnchor;
+import com.zzo1.guareader.service.LibraryItem;
 import com.zzo1.guareader.service.ReaderAppearance;
 import com.zzo1.guareader.service.ReaderListener;
 import com.zzo1.guareader.service.ReaderProjectService;
@@ -34,7 +38,9 @@ import javax.swing.Box;
 import javax.swing.BoxLayout;
 import javax.swing.JButton;
 import javax.swing.JComponent;
+import javax.swing.JMenuItem;
 import javax.swing.JPanel;
+import javax.swing.JPopupMenu;
 import javax.swing.KeyStroke;
 import javax.swing.SwingConstants;
 import javax.swing.SwingUtilities;
@@ -125,6 +131,8 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
         JPanel controls = new JBPanel<>(new FlowLayout(FlowLayout.RIGHT, 4, 0));
         JButton open = compactButton("Open", "Import a TXT or EPUB e-book");
         open.addActionListener(event -> ReaderImportSupport.chooseAndImport(project));
+        JButton library = compactButton("Library", "Recent local books, chapters, and library cleanup");
+        library.addActionListener(event -> showLibraryMenu(library));
         JButton previous = compactButton("Prev", "Previous page");
         previous.addActionListener(event -> service.previousPage());
         JButton next = compactButton("Next", "Next page");
@@ -142,6 +150,7 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
                 .showSettingsDialog(project, ReaderSettingsConfigurable.class));
 
         controls.add(open);
+        controls.add(library);
         controls.add(previous);
         controls.add(next);
         controls.add(inlay);
@@ -306,6 +315,51 @@ public final class TerminalReaderPanel extends JBPanel<TerminalReaderPanel> impl
 
     private void updateFloatButton(@Nullable ToolWindow window) {
         floatButton.setText(window != null && window.getType() == ToolWindowType.FLOATING ? "Dock" : "Float");
+    }
+
+    private void showLibraryMenu(JComponent anchor) {
+        JPopupMenu menu = new JPopupMenu();
+
+        JMenuItem recentLocal = new JMenuItem("最近本地书籍…");
+        recentLocal.addActionListener(event -> {
+            java.util.List<LibraryItem> localBooks = service.library();
+            if (localBooks.isEmpty()) {
+                Messages.showInfoMessage(project, "还没有本地 TXT/EPUB 阅读记录。", "GuaReader");
+                return;
+            }
+            JBPopupFactory.getInstance()
+                    .createPopupChooserBuilder(localBooks)
+                    .setTitle("最近阅读的本地书籍")
+                    .setItemChosenCallback(item -> service.activateById(item.id()))
+                    .createPopup()
+                    .showInFocusCenter();
+        });
+        menu.add(recentLocal);
+
+        java.util.List<ChapterAnchor> localChapters = service.chapters();
+        JMenuItem chaptersItem = new JMenuItem("章节目录…");
+        chaptersItem.setEnabled(!localChapters.isEmpty());
+        chaptersItem.addActionListener(event -> JBPopupFactory.getInstance()
+                .createPopupChooserBuilder(localChapters)
+                .setTitle("本地书籍目录")
+                .setItemChosenCallback(anchorItem -> service.goToPage(anchorItem.firstPageNumber()))
+                .createPopup()
+                .showInFocusCenter());
+        menu.add(chaptersItem);
+
+        java.util.List<LibraryItem> allItems = service.library();
+        menu.addSeparator();
+        JMenuItem removeItem = new JMenuItem("从书库移除记录…");
+        removeItem.setEnabled(!allItems.isEmpty());
+        removeItem.addActionListener(event -> JBPopupFactory.getInstance()
+                .createPopupChooserBuilder(allItems)
+                .setTitle("选择要移除的阅读记录")
+                .setItemChosenCallback(item -> service.removeLibraryItem(item.id()))
+                .createPopup()
+                .showInFocusCenter());
+        menu.add(removeItem);
+
+        menu.show(anchor, 0, anchor.getHeight());
     }
 
     private static Color color(String hex, Color fallback) {

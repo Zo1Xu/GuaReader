@@ -151,6 +151,46 @@ class ReaderProjectServiceTest {
         }
     }
 
+    @Test
+    void exposesLocalChapterAnchorsRemovesItemsAndCapsLibrarySize() {
+        ReaderProjectService service = new ReaderProjectService(null);
+        Book multiChapter = new Book(
+                "multi-chapter",
+                "多章书籍",
+                Path.of("multi-chapter.txt"),
+                List.of(
+                        new Chapter("第一章 初遇", "天地玄黄宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏".repeat(6)),
+                        new Chapter("第二章 重逢", "云腾致雨露结为霜金生丽水玉出昆冈剑号巨阙珠称夜光".repeat(6))
+                )
+        );
+        service.activate(multiChapter);
+
+        List<ChapterAnchor> chapters = service.chapters();
+        assertEquals(2, chapters.size());
+        assertEquals("第一章 初遇", chapters.get(0).title());
+        assertEquals(1, chapters.get(0).firstPageNumber());
+        assertEquals("第二章 重逢", chapters.get(1).title());
+        assertTrue(chapters.get(1).firstPageNumber() > 1);
+
+        assertTrue(service.goToPage(chapters.get(1).firstPageNumber()));
+        assertEquals("第二章 重逢", service.snapshot().chapterTitle());
+
+        assertTrue(service.removeLibraryItem("multi-chapter"));
+        assertFalse(service.snapshot().hasBook());
+        assertTrue(service.library().isEmpty());
+
+        for (int i = 0; i < 55; i++) {
+            service.activate(new Book(
+                    "book-" + i,
+                    "书" + i,
+                    Path.of("book-" + i + ".txt"),
+                    List.of(new Chapter("正文", "内容" + i))
+            ));
+        }
+        assertEquals(50, service.library().size());
+        assertEquals("书54", service.snapshot().bookTitle());
+    }
+
     private static Book sampleBook() {
         return new Book(
                 "shared-pagination",

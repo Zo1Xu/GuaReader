@@ -34,6 +34,7 @@ import java.util.concurrent.atomic.AtomicLong;
 @State(name = "GuaReaderProjectState", storages = @Storage(StoragePathMacros.WORKSPACE_FILE))
 public final class ReaderProjectService implements PersistentStateComponentWithModificationTracker<ReaderProjectService.ReaderState>, Disposable {
     private static final long SAVE_DEBOUNCE_MILLIS = 1_500L;
+    private static final int MAX_LIBRARY_ITEMS = 50;
 
     private final Project project;
     private final BookParserRegistry parserRegistry = new BookParserRegistry();
@@ -137,6 +138,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             state.activeBookId = book.id();
             activeBook = book;
             initializeSharedPages(book, entry);
+            trimLibraryLocked();
             loadError = null;
             markStateChangedLocked(true);
         }
@@ -299,6 +301,55 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                     .map(item -> new LibraryItem(item.id, Objects.requireNonNullElse(item.title, "未命名"), item.sourcePath, item.pageIndex))
                     .toList();
         }
+    }
+
+    public List<ChapterAnchor> chapters() {
+        PendingLoad pendingLoad;
+        List<ChapterAnchor> anchors;
+        synchronized (stateLock) {
+            pendingLoad = ensureActiveLoadedLocked();
+            if (activeBook == null || pages.isEmpty()) {
+                anchors = List.of();
+            } else {
+                List<ChapterAnchor> result = new ArrayList<>();
+                int lastChapter = -1;
+                for (int i = 0; i < pages.size(); i++) {
+                    BookPage page = pages.get(i);
+                    if (page.chapterIndex() != lastChapter) {
+                        lastChapter = page.chapterIndex();
+                        result.add(new ChapterAnchor(page.chapterIndex(), page.chapterTitle(), i + 1));
+                    }
+                }
+                anchors = List.copyOf(result);
+            }
+        }
+        dispatchPendingLoad(pendingLoad);
+        return anchors;
+    }
+
+    public boolean removeLibraryItem(String id) {
+        boolean removed;
+        synchronized (stateLock) {
+            if (id == null || id.isBlank()) {
+                return false;
+            }
+            removed = state.books.removeIf(item -> id.equals(item.id));
+            if (removed) {
+                if (id.equals(state.activeBookId)) {
+                    state.activeBookId = "";
+                    activeBook = null;
+                    pages = List.of();
+                    localLoadInFlightId = null;
+                    loadError = null;
+                    contentRevision++;
+                }
+                markStateChangedLocked(true);
+            }
+        }
+        if (removed) {
+            fireChanged();
+        }
+        return removed;
     }
 
     public ReaderAppearance appearance() {
@@ -576,6 +627,20 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             }
         }
         return nearest;
+    }
+
+    private void trimLibraryLocked() {
+        if (state.books.size() <= MAX_LIBRARY_ITEMS) {
+            return;
+        }
+        List<BookEntry> candidates = state.books.stream()
+                .filter(entry -> !Objects.equals(entry.id, state.activeBookId))
+                .sorted(Comparator.comparingLong(entry -> entry.lastOpenedEpochMilli))
+                .toList();
+        int excess = state.books.size() - MAX_LIBRARY_ITEMS;
+        for (int i = 0; i < excess && i < candidates.size(); i++) {
+            state.books.remove(candidates.get(i));
+        }
     }
 
     private void markStateChangedLocked(boolean immediateSave) {
