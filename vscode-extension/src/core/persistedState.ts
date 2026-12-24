@@ -1,8 +1,14 @@
+import { PaginationOptions, TextPosition } from './model';
+
 export interface StoredBook {
   readonly id: string;
   readonly title: string;
   readonly sourcePath: string;
   readonly pageIndex: number;
+  /** Start of the page last navigated to; missing in state written before positions were recorded. */
+  readonly position?: TextPosition;
+  /** Layout behind `pageIndex`, kept only while `position` is missing. */
+  readonly pageLayout?: PaginationOptions;
   readonly lastOpenedEpochMilli: number;
 }
 
@@ -26,6 +32,7 @@ export function sanitizePersistedState(value: unknown): PersistedState {
       pageIndex: typeof entry.pageIndex === 'number' && Number.isFinite(entry.pageIndex)
         ? Math.max(0, Math.trunc(entry.pageIndex))
         : 0,
+      ...sanitizePosition(entry),
       lastOpenedEpochMilli: typeof entry.lastOpenedEpochMilli === 'number' && Number.isFinite(entry.lastOpenedEpochMilli)
         ? entry.lastOpenedEpochMilli
         : 0,
@@ -33,6 +40,20 @@ export function sanitizePersistedState(value: unknown): PersistedState {
   return {
     activeBookId: typeof value.activeBookId === 'string' ? value.activeBookId : '',
     books,
+  };
+}
+
+/**
+ * Notes the layout for books that only have a page number. The settings may change before such a book
+ * is opened, and its page number could no longer be turned into a text position.
+ */
+export function rememberPageLayout(state: PersistedState, layout: PaginationOptions): PersistedState {
+  if (state.books.every((book) => book.position || book.pageLayout)) {
+    return state;
+  }
+  return {
+    ...state,
+    books: state.books.map((book) => book.position || book.pageLayout ? book : { ...book, pageLayout: layout }),
   };
 }
 
@@ -64,6 +85,30 @@ export function mergePersistedStates(primaryValue: unknown, legacyValue: unknown
     );
   }
   return { activeBookId, books };
+}
+
+function sanitizePosition(entry: Record<string, unknown>): Pick<StoredBook, 'position' | 'pageLayout'> {
+  const { position, pageLayout } = entry;
+  if (isRecord(position) && isIndex(position.chapterIndex) && isIndex(position.startOffset)) {
+    return { position: { chapterIndex: position.chapterIndex, startOffset: position.startOffset } };
+  }
+  if (isRecord(pageLayout)
+    && isIndex(pageLayout.minimumCharactersPerLine)
+    && isIndex(pageLayout.maximumCharactersPerLine)
+    && isIndex(pageLayout.linesPerPage)) {
+    return {
+      pageLayout: {
+        minimumCharactersPerLine: pageLayout.minimumCharactersPerLine,
+        maximumCharactersPerLine: pageLayout.maximumCharactersPerLine,
+        linesPerPage: pageLayout.linesPerPage,
+      },
+    };
+  }
+  return {};
+}
+
+function isIndex(value: unknown): value is number {
+  return typeof value === 'number' && Number.isSafeInteger(value) && value >= 0;
 }
 
 function activeBookTimestamp(state: PersistedState): number {

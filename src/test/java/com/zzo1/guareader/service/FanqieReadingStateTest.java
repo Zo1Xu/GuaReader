@@ -86,6 +86,29 @@ class FanqieReadingStateTest {
         assertEquals(reader.snapshot(), reader.inlaySnapshot());
     }
 
+    @Test
+    void restoresTheSameTextAfterPaginationChangesWhileAnotherBookIsOpen() {
+        StringBuilder text = new StringBuilder();
+        for (int index = 0; index < 3_000; index++) {
+            text.append((char) ('\u4E00' + index));
+        }
+        var chapter = new FanqieChapter("1234567890123", "7665193065501445145", "测试书", "测试章",
+                text.toString(), "", "", FONT);
+        var reader = new ReaderProjectService(null);
+        reader.activateFanqie(chapter, 0);
+        reader.goToPage(12);
+        String expected = reader.snapshot().content().substring(0, 1);
+        reader.activate(new Book("local", "本地", Path.of("local.txt"), List.of(new Chapter("一", "本地内容"))));
+        var current = reader.appearance();
+        reader.applySettings(new ReaderAppearance(current.followIdeTheme(), current.fontFamily(), current.fontSize(),
+                current.foregroundHex(), current.backgroundHex(), current.bold(), current.italic(), 7,
+                current.inlayMinCharsPerLine(), current.inlayMaxCharsPerLine()));
+
+        reader.activateFanqie(chapter, ReaderProjectService.RESTORE_PAGE);
+
+        assertTrue(reader.snapshot().content().contains(expected));
+    }
+
     private static FanqieChapter chapter(String id) {
         return new FanqieChapter(id, "7665193065501445145", "测试书", "测试章",
                 "天地玄黄\uE000\uE001宇宙洪荒日月盈昃辰宿列张寒来暑往秋收冬藏".repeat(40),

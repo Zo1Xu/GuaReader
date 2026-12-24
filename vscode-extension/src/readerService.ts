@@ -1,10 +1,11 @@
 import * as vscode from 'vscode';
-import { Book, BookPage, PaginationOptions, clamp } from './core/model';
+import { Book, BookPage, PaginationOptions, TextPosition, clamp } from './core/model';
 import { paginate, matchingPageIndex } from './core/paginator';
 import { parseBook } from './core/parsers';
 import {
   mergePersistedStates,
   PersistedState,
+  rememberPageLayout,
   StoredBook,
 } from './core/persistedState';
 
@@ -60,16 +61,20 @@ export class ReaderService implements vscode.Disposable {
     const legacyState = this.needsWorkspaceMigration
       ? context.workspaceState.get<unknown>(LEGACY_WORKSPACE_STATE_KEY)
       : undefined;
-    this.state = mergePersistedStates(globalState, legacyState);
+    const merged = mergePersistedStates(globalState, legacyState);
+    this.state = rememberPageLayout(merged, this.paginationOptions());
+    this.dirty = this.state !== merged;
   }
 
   async initialize(): Promise<void> {
     if (this.needsWorkspaceMigration) {
-      await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
+      this.dirty = true;
+      await this.flush();
       await this.context.workspaceState.update(WORKSPACE_MIGRATION_KEY, true);
       this.needsWorkspaceMigration = false;
     }
     await this.ensureActiveLoaded();
+    await this.flush();
   }
 
   async importBook(sourcePath: string): Promise<Book> {
@@ -99,11 +104,7 @@ export class ReaderService implements vscode.Disposable {
     if (!entry || entry.pageIndex >= this.pages.length - 1) {
       return false;
     }
-    this.replaceEntry({
-      ...entry,
-      pageIndex: entry.pageIndex + 1,
-      lastOpenedEpochMilli: Date.now(),
-    });
+    this.moveToPage(entry, entry.pageIndex + 1);
     this.fireAndSchedulePersist();
     return true;
   }
@@ -113,11 +114,7 @@ export class ReaderService implements vscode.Disposable {
     if (!entry || entry.pageIndex <= 0) {
       return false;
     }
-    this.replaceEntry({
-      ...entry,
-      pageIndex: entry.pageIndex - 1,
-      lastOpenedEpochMilli: Date.now(),
-    });
+    this.moveToPage(entry, entry.pageIndex - 1);
     this.fireAndSchedulePersist();
     return true;
   }
@@ -129,21 +126,17 @@ export class ReaderService implements vscode.Disposable {
     }
     const pageIndex = pageNumber - 1;
     if (entry.pageIndex !== pageIndex) {
-      this.replaceEntry({ ...entry, pageIndex, lastOpenedEpochMilli: Date.now() });
+      this.moveToPage(entry, pageIndex);
       this.fireAndSchedulePersist();
     }
     return true;
   }
 
   async configurationChanged(): Promise<void> {
-    const current = this.currentPage();
     if (this.activeBook) {
-      this.pages = paginate(this.activeBook, this.paginationOptions());
       const entry = this.activeEntry();
       if (entry) {
-        const pageIndex = current ? matchingPageIndex(this.pages, current) : 0;
-        this.replaceEntry({ ...entry, pageIndex: clamp(pageIndex, 0, this.pages.length - 1) });
-        this.dirty = true;
+        this.showBook(this.activeBook, entry);
         await this.flush();
       }
     }
@@ -236,14 +229,14 @@ export class ReaderService implements vscode.Disposable {
       title: book.title,
       sourcePath: book.sourcePath,
       pageIndex: previous?.pageIndex ?? 0,
+      position: previous?.position,
+      pageLayout: previous?.pageLayout,
       lastOpenedEpochMilli: Date.now(),
     };
     const books = this.state.books.filter((candidate) => candidate.id !== book.id);
     books.push(entry);
     this.state = { activeBookId: book.id, books };
-    this.activeBook = book;
-    this.pages = paginate(book, this.paginationOptions());
-    this.replaceEntry({ ...entry, pageIndex: clamp(entry.pageIndex, 0, this.pages.length - 1) });
+    this.showBook(book, entry);
     this.loadError = undefined;
     await this.persistAndFire();
   }
@@ -257,12 +250,7 @@ export class ReaderService implements vscode.Disposable {
       return;
     }
     try {
-      this.activeBook = await parseBook(entry.sourcePath);
-      this.pages = paginate(this.activeBook, this.paginationOptions());
-      if (entry.pageIndex >= this.pages.length) {
-        this.replaceEntry({ ...entry, pageIndex: Math.max(0, this.pages.length - 1) });
-        await this.context.globalState.update(GLOBAL_STATE_KEY, this.state);
-      }
+      this.showBook(await parseBook(entry.sourcePath), entry);
       this.loadError = undefined;
     } catch (error) {
       this.activeBook = undefined;
@@ -284,12 +272,33 @@ export class ReaderService implements vscode.Disposable {
     return this.state.books.find((candidate) => candidate.id === this.state.activeBookId);
   }
 
-  private currentPage(): BookPage | undefined {
-    const entry = this.activeEntry();
-    if (!entry || this.pages.length === 0) {
-      return undefined;
+  /** Shows the page that contains the saved text position. The position itself only moves when the reader does. */
+  private showBook(book: Book, entry: StoredBook): void {
+    const layout = this.paginationOptions();
+    this.activeBook = book;
+    this.pages = paginate(book, layout);
+    const { pageLayout, ...stored } = entry;
+    const position = entry.position ?? this.positionSavedByNumber(book, entry.pageIndex, pageLayout ?? layout);
+    const pageIndex = matchingPageIndex(this.pages, position);
+    if (entry.position !== position || entry.pageIndex !== pageIndex) {
+      this.replaceEntry({ ...stored, position, pageIndex });
+      this.dirty = true;
     }
-    return this.pages[clamp(entry.pageIndex, 0, this.pages.length - 1)];
+  }
+
+  /** Finds the text behind a page number that was saved before positions were recorded. */
+  private positionSavedByNumber(book: Book, pageIndex: number, layout: PaginationOptions): TextPosition {
+    const pages = pageIndex === 0 ? this.pages : paginate(book, layout);
+    return startOf(pages[clamp(pageIndex, 0, pages.length - 1)]);
+  }
+
+  private moveToPage(entry: StoredBook, pageIndex: number): void {
+    this.replaceEntry({
+      ...entry,
+      pageIndex,
+      position: startOf(this.pages[pageIndex]),
+      lastOpenedEpochMilli: Date.now(),
+    });
   }
 
   private replaceEntry(updated: StoredBook): void {
@@ -316,6 +325,10 @@ export class ReaderService implements vscode.Disposable {
     this.changedEmitter.fire();
     await this.flush();
   }
+}
+
+function startOf(page: BookPage): TextPosition {
+  return { chapterIndex: page.chapterIndex, startOffset: page.startOffset };
 }
 
 function normalizeColor(value: string, fallback: string): string {

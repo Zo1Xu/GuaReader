@@ -249,6 +249,89 @@ class ReaderProjectServiceTest {
         assertTrue(pendingLoads.isEmpty());
     }
 
+    @Test
+    void keepsEveryBookAtItsTextWhenPaginationChanges() {
+        Book first = distinctBook("first");
+        Book second = distinctBook("second");
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.activate(second);
+        assertTrue(service.goToPage(20));
+        String secondText = firstCharacter(service);
+        service.activate(first);
+        assertTrue(service.goToPage(11));
+        String firstText = firstCharacter(service);
+
+        setLinesPerPage(service, 7);
+        assertTrue(service.snapshot().content().contains(firstText));
+        service.activate(second);
+        assertTrue(service.snapshot().content().contains(secondText), "An inactive book must not drift");
+
+        setLinesPerPage(service, 3);
+        assertEquals(20, service.snapshot().pageNumber(), "Trying another setting must not move the position");
+        service.activate(first);
+        assertEquals(11, service.snapshot().pageNumber());
+    }
+
+    @Test
+    void convertsPageIndexesSavedBeforePositionsWereRecorded() {
+        Book book = distinctBook("legacy");
+        ReaderProjectService.ReaderState loaded = new ReaderProjectService.ReaderState();
+        ReaderProjectService.BookEntry entry = new ReaderProjectService.BookEntry();
+        entry.id = book.id();
+        entry.sourcePath = book.sourcePath().toString();
+        entry.pageIndex = 19;
+        entry.inlayPageIndex = 19;
+        entry.sharedPaginationMigrated = true;
+        loaded.books.add(entry);
+        String expected = InlayPaginator.paginate(book, 28, 42, 3).get(19).content().substring(0, 1);
+
+        ReaderProjectService service = new ReaderProjectService(null);
+        service.loadState(loaded);
+        // The settings change before the old book is opened for the first time.
+        setLinesPerPage(service, 7);
+        ReaderProjectService restarted = new ReaderProjectService(null);
+        restarted.loadState(service.getState());
+        restarted.activate(book);
+
+        assertTrue(restarted.snapshot().content().contains(expected));
+    }
+
+    private static void setLinesPerPage(ReaderProjectService service, int lines) {
+        ReaderAppearance current = service.appearance();
+        service.applySettings(new ReaderAppearance(
+                current.followIdeTheme(),
+                current.fontFamily(),
+                current.fontSize(),
+                current.foregroundHex(),
+                current.backgroundHex(),
+                current.bold(),
+                current.italic(),
+                lines,
+                current.inlayMinCharsPerLine(),
+                current.inlayMaxCharsPerLine()
+        ));
+    }
+
+    private static String firstCharacter(ReaderProjectService service) {
+        return service.snapshot().content().substring(0, 1);
+    }
+
+    /** Every character occurs once, so a single character identifies a place in the text. */
+    private static Book distinctBook(String id) {
+        StringBuilder opening = new StringBuilder();
+        StringBuilder rest = new StringBuilder();
+        for (int index = 0; index < 900; index++) {
+            opening.append((char) ('\u4E00' + index));
+        }
+        for (int index = 900; index < 6_000; index++) {
+            rest.append((char) ('\u4E00' + index));
+        }
+        return new Book(id, id, Path.of(id + ".txt"), List.of(
+                new Chapter("一", opening.toString()),
+                new Chapter("二", rest.toString())
+        ));
+    }
+
     private static Book sampleBook() {
         return new Book(
                 "shared-pagination",

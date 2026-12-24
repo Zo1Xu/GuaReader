@@ -120,6 +120,17 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                     raw.fanqieChapterId = Objects.requireNonNullElse(raw.fanqieChapterId, "");
                     raw.pageIndex = Math.max(0, raw.pageIndex);
                     raw.inlayPageIndex = Math.max(0, raw.inlayPageIndex);
+                    if (raw.chapterIndex < 0 || raw.textOffset < 0) {
+                        raw.chapterIndex = -1;
+                        raw.textOffset = -1;
+                        if (raw.pageLines <= 0) {
+                            // Only a page number was saved. Keep the layout it belongs to, because the settings
+                            // may change before this book is opened and its position can be looked up.
+                            raw.pageLines = sanitized.inlayMaxLines;
+                            raw.pageMinChars = sanitized.inlayMinCharsPerLine;
+                            raw.pageMaxChars = sanitized.inlayMaxCharsPerLine;
+                        }
+                    }
                     sanitizedBooks.add(raw);
                 }
             }
@@ -260,7 +271,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                 entry.sharedPaginationMigrated = true;
                 state.books.add(entry);
             }
-            int restoredPage = chapter.id().equals(entry.fanqieChapterId) ? entry.pageIndex : 0;
+            boolean sameChapter = chapter.id().equals(entry.fanqieChapterId);
             entry.title = chapter.bookTitle();
             entry.sourcePath = "https://fanqienovel.com/page/" + chapter.bookId();
             entry.fanqieBookId = chapter.bookId();
@@ -273,9 +284,11 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
                     List.of(new Chapter(chapter.title(), chapter.content())));
             state.activeBookId = id;
             pages = paginateShared(activeBook);
-            int page = requestedPage == RESTORE_PAGE ? restoredPage
-                    : requestedPage == LAST_PAGE ? pages.size() - 1 : requestedPage;
-            setSharedPageIndex(entry, page);
+            if (requestedPage == RESTORE_PAGE && sameChapter) {
+                restorePosition(activeBook, entry);
+            } else {
+                setSharedPageIndex(entry, requestedPage == LAST_PAGE ? pages.size() - 1 : requestedPage);
+            }
             trimLibraryLocked();
             loadError = null;
             onlineRestoreRequested = true;
@@ -494,9 +507,6 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         synchronized (stateLock) {
             pendingLoad = ensureActiveLoadedLocked();
             BookEntry entry = activeEntry();
-            BookPage currentPage = entry == null || pages.isEmpty()
-                    ? null
-                    : pages.get(Math.clamp(entry.pageIndex, 0, pages.size() - 1));
 
             state.followIdeTheme = appearance.followIdeTheme();
             state.fontFamily = appearance.fontFamily();
@@ -512,8 +522,7 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
             if (activeBook != null) {
                 pages = paginateShared(activeBook);
                 if (entry != null) {
-                    int newIndex = currentPage == null ? 0 : matchingPageIndex(pages, currentPage);
-                    setSharedPageIndex(entry, newIndex);
+                    restorePosition(activeBook, entry);
                 }
             }
             markStateChangedLocked(true);
@@ -737,26 +746,55 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
 
     private void initializeSharedPages(Book book, BookEntry entry, @Nullable List<BookPage> precomputed) {
         pages = precomputed != null ? precomputed : paginateShared(book);
-        int sharedIndex;
-        if (entry.sharedPaginationMigrated) {
-            sharedIndex = Math.clamp(entry.pageIndex, 0, pages.size() - 1);
-        } else if (entry.inlayPageIndex > 0) {
-            // 0.1.6 and 0.1.7 already persisted an exact index into this small-page paginator.
-            sharedIndex = Math.clamp(entry.inlayPageIndex, 0, pages.size() - 1);
-        } else if (entry.pageIndex > 0) {
-            // Older versions only persisted the large terminal page. Map it once by source offset.
-            List<BookPage> legacyPages = BookPaginator.paginate(book, state.pageSize);
-            BookPage legacyPage = legacyPages.get(Math.clamp(entry.pageIndex, 0, legacyPages.size() - 1));
-            sharedIndex = matchingPageIndex(pages, legacyPage);
-        } else {
-            sharedIndex = 0;
+        restorePosition(book, entry);
+    }
+
+    /** Shows the page that contains the saved text position. The position itself only moves when the reader does. */
+    private void restorePosition(Book book, BookEntry entry) {
+        if (entry.textOffset < 0) {
+            recordPosition(entry, pageSavedByNumber(book, entry));
         }
         entry.sharedPaginationMigrated = true;
-        setSharedPageIndex(entry, sharedIndex);
+        showPage(entry, matchingPageIndex(pages, entry.chapterIndex, entry.textOffset));
+    }
+
+    /** Finds the page meant by an entry that was saved before text positions were recorded. */
+    private BookPage pageSavedByNumber(Book book, BookEntry entry) {
+        List<BookPage> source;
+        int index;
+        if (!entry.sharedPaginationMigrated && entry.inlayPageIndex == 0 && entry.pageIndex > 0) {
+            // The oldest versions only persisted the large terminal page.
+            source = BookPaginator.paginate(book, state.pageSize);
+            index = entry.pageIndex;
+        } else {
+            // 0.1.6 and 0.1.7 persisted the small page in the inlay field, later versions in both.
+            index = entry.sharedPaginationMigrated ? entry.pageIndex : entry.inlayPageIndex;
+            boolean currentLayout = entry.pageLines <= 0
+                    || entry.pageLines == state.inlayMaxLines
+                    && entry.pageMinChars == state.inlayMinCharsPerLine
+                    && entry.pageMaxChars == state.inlayMaxCharsPerLine;
+            source = index == 0 || currentLayout
+                    ? pages
+                    : InlayPaginator.paginate(book, entry.pageMinChars, entry.pageMaxChars, entry.pageLines);
+        }
+        return source.get(Math.clamp(index, 0, source.size() - 1));
+    }
+
+    private static void recordPosition(BookEntry entry, BookPage page) {
+        entry.chapterIndex = page.chapterIndex();
+        entry.textOffset = page.startOffset();
+        entry.pageLines = 0;
+        entry.pageMinChars = 0;
+        entry.pageMaxChars = 0;
     }
 
     private void setSharedPageIndex(BookEntry entry, int requestedIndex) {
-        int index = pages.isEmpty() ? 0 : Math.clamp(requestedIndex, 0, pages.size() - 1);
+        int index = Math.clamp(requestedIndex, 0, pages.size() - 1);
+        recordPosition(entry, pages.get(index));
+        showPage(entry, index);
+    }
+
+    private void showPage(BookEntry entry, int index) {
         if (entry.pageIndex != index) {
             contentRevision++;
             loadError = null;
@@ -766,24 +804,24 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         entry.inlayPageIndex = index;
     }
 
-    private static int matchingPageIndex(List<BookPage> candidates, BookPage target) {
+    private static int matchingPageIndex(List<BookPage> candidates, int chapterIndex, int textOffset) {
         if (candidates.isEmpty()) {
             return 0;
         }
         int nearest = 0;
         for (int index = 0; index < candidates.size(); index++) {
             BookPage candidate = candidates.get(index);
-            if (candidate.chapterIndex() < target.chapterIndex()) {
+            if (candidate.chapterIndex() < chapterIndex) {
                 nearest = index;
                 continue;
             }
-            if (candidate.chapterIndex() > target.chapterIndex()) {
+            if (candidate.chapterIndex() > chapterIndex) {
                 break;
             }
-            if (candidate.startOffset() <= target.startOffset()) {
+            if (candidate.startOffset() <= textOffset) {
                 nearest = index;
             }
-            if (candidate.endOffset() > target.startOffset()) {
+            if (candidate.endOffset() > textOffset) {
                 return index;
             }
         }
@@ -891,6 +929,13 @@ public final class ReaderProjectService implements PersistentStateComponentWithM
         public String fanqieChapterId = "";
         public int pageIndex;
         public int inlayPageIndex;
+        /** Start of the page last navigated to. Unlike a page number it survives layout changes; -1 if unknown. */
+        public int chapterIndex = -1;
+        public int textOffset = -1;
+        /** Layout behind {@link #pageIndex}, kept only while the text position is unknown. */
+        public int pageLines;
+        public int pageMinChars;
+        public int pageMaxChars;
         public boolean sharedPaginationMigrated;
         public long lastOpenedEpochMilli;
     }

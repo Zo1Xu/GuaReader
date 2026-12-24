@@ -1,4 +1,4 @@
-import { Book, BookPage, PaginationOptions, clamp } from './model';
+import { Book, BookPage, PaginationOptions, TextPosition, clamp } from './model';
 
 export function paginate(book: Book, options: PaginationOptions): readonly BookPage[] {
   const minimum = clamp(Math.trunc(options.minimumCharactersPerLine), 8, 120);
@@ -54,7 +54,7 @@ export function paginate(book: Book, options: PaginationOptions): readonly BookP
   return pages;
 }
 
-export function matchingPageIndex(candidates: readonly BookPage[], target: BookPage): number {
+export function matchingPageIndex(candidates: readonly BookPage[], target: TextPosition): number {
   let nearest = 0;
   for (let index = 0; index < candidates.length; index += 1) {
     const candidate = candidates[index];

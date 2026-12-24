@@ -1,6 +1,6 @@
 import assert from 'node:assert/strict';
 import test from 'node:test';
-import { mergePersistedStates, sanitizePersistedState } from '../core/persistedState';
+import { mergePersistedStates, rememberPageLayout, sanitizePersistedState } from '../core/persistedState';
 
 test('sanitizes malformed persisted page indexes', () => {
   const state = sanitizePersistedState({
@@ -10,6 +10,25 @@ test('sanitizes malformed persisted page indexes', () => {
 
   assert.equal(state.books[0].pageIndex, 0);
   assert.equal(state.books[0].title, '未命名');
+});
+
+test('keeps valid text positions and drops malformed ones', () => {
+  const layout = { minimumCharactersPerLine: 28, maximumCharactersPerLine: 42, linesPerPage: 3 };
+  const book = (id: string, extra: object) => ({ id, sourcePath: `${id}.txt`, pageIndex: 4, ...extra });
+  const state = rememberPageLayout(sanitizePersistedState({
+    activeBookId: 'valid',
+    books: [
+      book('valid', { position: { chapterIndex: 2, startOffset: 310 } }),
+      book('malformed', { position: { chapterIndex: -1, startOffset: 'x' } }),
+      book('old', { pageLayout: { ...layout, linesPerPage: 6 } }),
+    ],
+  }), layout);
+
+  assert.deepEqual(state.books.map(({ position, pageLayout }) => ({ position, pageLayout })), [
+    { position: { chapterIndex: 2, startOffset: 310 }, pageLayout: undefined },
+    { position: undefined, pageLayout: layout },
+    { position: undefined, pageLayout: { ...layout, linesPerPage: 6 } },
+  ]);
 });
 
 test('migrates workspace progress when no global state exists', () => {

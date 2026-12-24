@@ -73,4 +73,4 @@ npm run package
 code --install-extension .\gua-reader-vscode-0.3.0.vsix
 ```
 
-阅读状态保存在 VS Code `globalState` 中，仅记录书籍路径、标题和页码，不保存正文。0.3.0 会在每个旧工作区首次打开时自动合并原 `workspaceState` 进度。
+阅读状态保存在 VS Code `globalState` 中，仅记录书籍路径、标题、页码和阅读位置（章节序号和字符偏移），不保存正文。0.3.0 会在每个旧工作区首次打开时自动合并原 `workspaceState` 进度。
